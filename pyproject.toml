@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "docx-kit"
+version = "0.0.1"
+description = "DOCX toolkit for Python: Markdown/HTML/TipTap to Word, legal document presets, adaptive table layout, template inspection, batch replace, revisions & diff"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "Tilo Work" },
+]
+keywords = ["docx", "word", "markdown", "html", "legal", "table-layout", "ooxml", "diff", "inspection"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Office Suites",
+    "Topic :: Text Processing :: Markup :: Markdown",
+]
+requires-python = ">=3.12"
+dependencies = [
+    "python-docx>=1.1.0",
+    "pydantic>=2.0.0",
+    "lxml>=5.0.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/tilo-ui/docx-kit"
+Repository = "https://github.com/tilo-ui/docx-kit"
+Issues = "https://github.com/tilo-ui/docx-kit/issues"
+Changelog = "https://github.com/tilo-ui/docx-kit/blob/main/CHANGELOG.md"
+
+[project.scripts]
+docx-kit = "docx_kit.sandbox_cli:main"
+tilo-export = "docx_kit.sandbox_cli:main"
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+]
+html = [
+    "tilo-common>=0.3.26",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+docx_kit = ["py.typed"]

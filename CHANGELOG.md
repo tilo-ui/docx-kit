@@ -1,0 +1,26 @@
+# Changelog
+
+本文件记录 `docx-kit` 对外可见的变更。结构参考 Keep a Changelog，版本遵循 SemVer。
+
+约定：
+
+- 破坏性变更须递增主版本号，或在过渡期保留旧入口别名并注明计划移除版本。
+- 发布至公网 PyPI 前须补齐对应版本段落，严禁同版本号覆盖重发。
+
+## [0.0.1] - 2026-12-26
+
+### 首发公开版本
+
+- **包名与仓库**：以 `docx-kit`（主模块 `docx_kit`、主 CLI `docx-kit`）开源发布至 `https://github.com/tilo-ui/docx-kit`，采用 MIT 许可证。
+- **核心排版与转换能力**：
+  - `DocxBuilder` / `LegalDocxBuilder`：统一 Word 样式注入、底稿模式（`base_docx`）与 10 类法律文种预设。
+  - `parse_markdown_to_docx` / `parse_judicial_markdown_to_docx` / `parse_json_to_docx` / `parse_html_to_docx`：支持 Markdown、司法公文、TipTap JSON 与富文本 HTML（含 `colspan` / `rowspan` 合并与无框签署表）直转 `.docx`。
+  - `docx_to_html`：`.docx` 反向解析为可编辑 HTML 与块映射（完整保留 `colspan` 邻格文本与单元格对齐）。
+  - `allocate_column_widths` / `layout_table_widths`：按内容密度自适应表格列宽。
+- **文档质检与安全工具链**：
+  - `inspect_template_docx`：模板静态体检、字体白名单与可选 LibreOffice 渲染层检查。
+  - `run_batch_replace`：两阶段（Dry-Run `plan_token` → Apply）批量查找替换，默认对 8 类高风险 OOXML 对象执行 Fail-Closed 保护。
+  - `inspect_revisions` / `resolve_revisions` / `diff_docx` / `diagnose_docx`：原生修订定稿、双文档结构差异对比、损坏文档五层取证与有界抢救。
+- **零私有依赖**：运行时仅依赖公网包 `python-docx>=1.1.0`、`pydantic>=2.0.0`、`lxml>=5.0.0`；内置 `docx_kit.word_ops_types` 与纯标准库 `_html_parser`。
+- **向后兼容**：过渡期保留 `tilo_export` 模块兼容别名（同一模块对象）与 `tilo-export` CLI 别名。
+- **介绍页与 CI/CD**：新增基于 Vite + React + `@tilo-ui/content-kit` 的 `demo/` 在线示例站，并配置 GitHub Pages、CI 与 PyPI Trusted Publishing workflows。

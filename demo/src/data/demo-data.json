@@ -1,0 +1,179 @@
+{
+  "version": "0.0.1",
+  "built_at": "2026-12-26 18:20",
+  "readme_md": "# docx-kit\n\nPython Word / DOCX 生成、排版与质检工具包（[github.com/tilo-ui/docx-kit](https://github.com/tilo-ui/docx-kit)）。\n\n与 [`@tilo-ui/content-kit`](https://github.com/tilo-ui/content-kit) 同系开源：一个面向前端内容渲染与编辑，一个面向 Python Word 文档生成、模板体检与批改对比。\n\n## 功能特性\n\n- **DocxBuilder**: 统一 Word 样式注入门面，支持红头公文、律所抬头发函、通用报告等多套排版模版。\n- **DocxTableLayout**: 纯算法驱动的自适应表格列宽与自动换行保护算法。\n- **DocxMarkdownParser / DocxJudicialParser**: 司法公文与标准 Markdown 向 Word 段落/表格的高保真转换引擎。\n- **DocxTipTapParser / parse_html_to_docx**: TipTap JSON 与富文本 HTML 向 Word 的双向解析（内置纯标准库 HTML 解析器，支持 `colspan` / `rowspan` 合并与无框签署表）。\n- **模板体检 / 批量替换 / 修订定稿 / 差异对比 / 取证诊断**: 内置流式 ZIP 安全防线、XXE 防护与统一 `WordJobResult` 信封。\n\n## 安装\n\n```bash\npip install docx-kit\n```\n\n> 仅依赖公网包（`python-docx`、`pydantic`、`lxml`），开箱可用。原 `tilo_export` 模块路径与 `tilo-export` CLI 在过渡期内保留向后兼容别名。\n\n## 快速使用\n\n```python\nfrom docx import Document\nfrom docx_kit import DocxBuilder, parse_markdown_to_docx\n\ndoc = Document()\nDocxBuilder.setup_styles(doc, {\"primary_color\": \"1A365D\"})\nparse_markdown_to_docx(\"# 起诉状\\n\\n事实与理由...\", doc)\ndoc.save(\"起诉状.docx\")\n```\n\n## 参考 DOCX 底稿（base_docx）\n\n传入 `base_docx` 时以用户 DOCX 为底稿，保留其样式表、页面设置、页眉页脚与最终节属性；默认清空旧正文后写入新内容，原文件只读：\n\n```python\nfrom docx_kit import LegalDocxBuilder\n\nbuilder = LegalDocxBuilder.from_sandbox(\n    genre=\"complaint\",\n    base_docx=\"./templates/起诉状模板.docx\",\n    clear_body=True,  # 保留底稿原正文时传 False\n)\nbuilder.add_title(\"民事起诉状\")\nbuilder.add_body(\"...\")\nbuilder.save(\"./outputs/doc_r1.docx\")\n```\n\nCLI 同步支持：\n\n```bash\ndocx-kit render input.md --out output.docx --genre complaint \\\n  --base-docx ./templates/起诉状模板.docx\n```\n\n## 交互式 Demo 与介绍页\n\n[`demo/`](demo/) 提供基于 Vite + React + [`@tilo-ui/content-kit`](https://github.com/tilo-ui/content-kit) 的交互式介绍页（使用 `MarkdownContent` 渲染 `README.md`、`diff_report.md` 与样例 Markdown，并提供真实 `.docx` 下载与往返预览）：\n\n```bash\npython3 demo/build_demo.py\ncd demo && pnpm install && pnpm dev\n```\n\n## 许可证\n\n[MIT](LICENSE) © 2026 Tilo Work\n",
+  "sample_complaint_md": "# 民事起诉状\n\n**原告**：甲科技有限公司，住所地：示例市高新区创新大道 1 号。\n法定代表人：张某，执行董事。\n\n**被告**：乙商贸有限公司，住所地：示例市中心区商务路 88 号。\n法定代表人：李某，总经理。\n\n## 诉讼请求\n\n1. 判令被告向原告支付货款本金人民币 320,000.00 元；\n2. 判令被告支付逾期付款违约金（按合同约定标准计算至实际付清之日止）；\n3. 本案诉讼费用由被告承担。\n\n## 事实与理由\n\n2025 年 6 月 10 日，原告与被告签订《设备采购合同》（合同编号：DEMO-2025-001），约定原告向被告供应智能办公终端一批，合同总价人民币 320,000.00 元。原告已按约交付全部货物并通过验收。\n\n截至起诉之日，经原告多次催收，被告仍未支付上述款项，已构成违约。为维护原告合法权益，特向贵院提起诉讼，请依法判如所请。\n\n## 证据清单\n\n| 序号 | 证据名称 | 证明目的 | 页码 |\n| --- | --- | --- | --- |\n| 1 | 《设备采购合同》 | 证明双方买卖合同关系及付款约定 | 1-4 |\n| 2 | 货物签收单与验收记录 | 证明原告已全面履行交货义务 | 5-6 |\n| 3 | 催款函及送达回执 | 证明原告已履行催告义务 | 7-8 |\n\n此致\n示例市高新区人民法院\n\n具状人：甲科技有限公司\n2026 年 12 月 26 日",
+  "sample_contract_html": "<h1>软件服务采购报价单（示例）</h1>\n<p style=\"text-align: center;\">合同编号：<strong>DEMO-2026-019</strong>｜适用主体：甲科技有限公司</p>\n<h2>一、报价明细（支持 colspan / rowspan 合并单元格）</h2>\n<table>\n  <thead>\n    <tr>\n      <th>模块分类</th>\n      <th>服务内容</th>\n      <th>交付周期</th>\n      <th>金额（元）</th>\n    </tr>\n  </thead>\n  <tbody>\n    <tr>\n      <td rowspan=\"2\">基础部署</td>\n      <td>文档排版引擎标准授权（含 10 类文种预设）</td>\n      <td>3 个工作日</td>\n      <td>80,000</td>\n    </tr>\n    <tr>\n      <td>表格列宽自适应与合并单元格适配</td>\n      <td>2 个工作日</td>\n      <td>40,000</td>\n    </tr>\n    <tr>\n      <td>质检工具链</td>\n      <td>模板体检、批量替换与双文档差异对比</td>\n      <td>5 个工作日</td>\n      <td>60,000</td>\n    </tr>\n    <tr>\n      <td colspan=\"3\" style=\"text-align: right;\"><strong>含税合计（人民币）</strong></td>\n      <td><strong>180,000</strong></td>\n    </tr>\n  </tbody>\n</table>\n<h2>二、签署确认（无框表格示例）</h2>\n<table data-borderless=\"true\">\n  <tbody>\n    <tr>\n      <td><p>甲方：甲科技有限公司</p><p>授权代表：____________</p></td>\n      <td><p>乙方：乙商贸有限公司</p><p>授权代表：____________</p></td>\n    </tr>\n  </tbody>\n</table>",
+  "complaint_html": "<p style=\"text-align:center\"><strong>民事起诉状</strong></p><p style=\"text-indent:2em\"><strong>原告</strong>：甲科技有限公司，住所地：示例市高新区创新大道 1 号。</p><p style=\"text-indent:2em\">法定代表人：张某，执行董事。</p><p style=\"text-indent:2em\"><strong>被告</strong>：乙商贸有限公司，住所地：示例市中心区商务路 88 号。</p><p style=\"text-indent:2em\">法定代表人：李某，总经理。</p><p style=\"text-align:center\"><strong>诉讼请求</strong></p><p>判令被告向原告支付货款本金人民币 320,000.00 元；</p><p>判令被告支付逾期付款违约金（按合同约定标准计算至实际付清之日止）；</p><p>本案诉讼费用由被告承担。</p><p style=\"text-align:center\"><strong>事实与理由</strong></p><p style=\"text-indent:2em\">2025 年 6 月 10 日，原告与被告签订《设备采购合同》（合同编号：DEMO-2025-001），约定原告向被告供应智能办公终端一批，合同总价人民币 320,000.00 元。原告已按约交付全部货物并通过验收。</p><p style=\"text-indent:2em\">截至起诉之日，经原告多次催收，被告仍未支付上述款项，已构成违约。为维护原告合法权益，特向贵院提起诉讼，请依法判如所请。</p><p style=\"text-indent:2em\"><strong>证据清单</strong></p><table><tr><th><p><strong>序号</strong></p></th><th><p><strong>证据名称</strong></p></th><th><p><strong>证明目的</strong></p></th><th><p><strong>页码</strong></p></th></tr><tr><td><p>1</p></td><td><p>《设备采购合同》</p></td><td><p>证明双方买卖合同关系及付款约定</p></td><td><p>1-4</p></td></tr><tr><td><p>2</p></td><td><p>货物签收单与验收记录</p></td><td><p>证明原告已全面履行交货义务</p></td><td><p>5-6</p></td></tr><tr><td><p>3</p></td><td><p>催款函及送达回执</p></td><td><p>证明原告已履行催告义务</p></td><td><p>7-8</p></td></tr></table><p style=\"text-indent:2em\">此致</p><p style=\"text-indent:2em\">示例市高新区人民法院</p><p style=\"text-align:right\">具状人：甲科技有限公司</p><p style=\"text-align:right\">2026 年 12 月 26 日</p>",
+  "contract_preview_html": "<p style=\"text-align:center\"><strong>目录</strong></p><p>右键更新域以生成目录</p><h1><strong>软件服务采购报价单（示例）</strong></h1><p style=\"text-align:center\">合同编号：<strong>DEMO-2026-019</strong>｜适用主体：甲科技有限公司</p><h2><strong>一、报价明细（支持 colspan / rowspan 合并单元格）</strong></h2><table><tr><th><p>模块分类</p></th><th><p>服务内容</p></th><th><p>交付周期</p></th><th><p>金额（元）</p></th></tr><tr><td rowspan=\"2\"><p>基础部署</p></td><td><p>文档排版引擎标准授权（含 10 类文种预设）</p></td><td><p>3 个工作日</p></td><td><p>80,000</p></td></tr><tr><td><p>表格列宽自适应与合并单元格适配</p></td><td><p>2 个工作日</p></td><td><p>40,000</p></td></tr><tr><td><p>质检工具链</p></td><td><p>模板体检、批量替换与双文档差异对比</p></td><td><p>5 个工作日</p></td><td><p>60,000</p></td></tr><tr><td colspan=\"3\"><p style=\"text-align:right\"><strong>含税合计（人民币）</strong></p></td><td><p><strong>180,000</strong></p></td></tr></table><h2><strong>二、签署确认（无框表格示例）</strong></h2><table data-borderless=\"true\"><tr><td><p>甲方：甲科技有限公司</p><p>授权代表：____________</p></td><td><p>乙方：乙商贸有限公司</p><p>授权代表：____________</p></td></tr></table>",
+  "inspect_json": "{\n  \"schema_version\": \"word_ops.v1\",\n  \"job_id\": \"demo-template-check\",\n  \"op\": \"template_check\",\n  \"status\": \"ok\",\n  \"completeness\": \"complete\",\n  \"executor\": \"local_client\",\n  \"executed_layers\": [\n    \"structure\",\n    \"font_static\"\n  ],\n  \"degraded\": true,\n  \"isolation_level\": null,\n  \"source_hashes\": {\n    \"input_0\": \"b6794c084ee11fbc046a45dd81c4771eda3ae55ee8e16c4102873962bad07bf9\"\n  },\n  \"source_digests\": [\n    {\n      \"input_index\": 0,\n      \"ref_kind\": \"local_path\",\n      \"ref_id\": null,\n      \"sha256\": \"b6794c084ee11fbc046a45dd81c4771eda3ae55ee8e16c4102873962bad07bf9\",\n      \"digest_origin\": \"server_verified\"\n    }\n  ],\n  \"findings\": [\n    {\n      \"severity\": \"warning\",\n      \"code\": \"TITLE_STYLE_MISSING\",\n      \"layer\": \"structure\",\n      \"location\": \"word/document.xml\",\n      \"target\": \"word/document.xml\",\n      \"hint\": \"建议设置「标题/Title」样式以便套版生成后自动套用标准层级。\",\n      \"page\": null,\n      \"message\": \"模板未检测到标题样式（Title/Heading）\"\n    },\n    {\n      \"severity\": \"warning\",\n      \"code\": \"PAGE_FIELD_MISSING\",\n      \"layer\": \"structure\",\n      \"location\": \"word/footer*.xml\",\n      \"target\": \"word/footer*.xml\",\n      \"hint\": \"建议在页脚插入 PAGE 页码域，避免导出文书缺少页码。\",\n      \"page\": null,\n      \"message\": \"模板页脚未检测到 PAGE 页码域\"\n    },\n    {\n      \"severity\": \"info\",\n      \"code\": \"HEADER_FOOTER_EMPTY\",\n      \"layer\": \"structure\",\n      \"location\": \"word/header*.xml\",\n      \"target\": \"word/header*.xml\",\n      \"hint\": \"如需保留律所抬头或统一页脚，请在模板中预设页眉页脚。\",\n      \"page\": null,\n      \"message\": \"模板未配置页眉或页脚文案\"\n    }\n  ],\n  \"findings_truncated\": false,\n  \"artifacts\": [],\n  \"summary\": {\n    \"rule_version\": \"template-check.v1\",\n    \"genre\": \"complaint\",\n    \"was_dotx_normalized\": false,\n    \"render_status\": \"disabled\",\n    \"pages\": null,\n    \"static_passed\": true,\n    \"template_passed\": false,\n    \"blocking_count\": 0,\n    \"warning_count\": 2\n  },\n  \"plan_token\": null,\n  \"tool_version\": \"0.0.1\",\n  \"executed_at\": null,\n  \"operator_user_id\": null,\n  \"error_code\": null,\n  \"error_message\": null\n}",
+  "replace_dry_run_json": "{\n  \"schema_version\": \"word_ops.v1\",\n  \"job_id\": \"demo-replace-dry-run\",\n  \"op\": \"replace_dry_run\",\n  \"status\": \"ok\",\n  \"completeness\": \"partial_applied\",\n  \"executor\": \"local_client\",\n  \"executed_layers\": [\n    \"structure\"\n  ],\n  \"degraded\": false,\n  \"isolation_level\": null,\n  \"source_hashes\": {\n    \"input_0\": \"fc4e6f23cf3472eb7bd0a9c6947f1b796aceca02e955b1acaac186caadabeddb\"\n  },\n  \"source_digests\": [\n    {\n      \"input_index\": 0,\n      \"ref_kind\": \"local_path\",\n      \"ref_id\": null,\n      \"sha256\": \"fc4e6f23cf3472eb7bd0a9c6947f1b796aceca02e955b1acaac186caadabeddb\",\n      \"digest_origin\": \"server_verified\"\n    }\n  ],\n  \"findings\": [\n    {\n      \"severity\": \"warning\",\n      \"code\": \"REPLACE_SKIPPED_FIELDS\",\n      \"layer\": \"structure\",\n      \"location\": \"contract_merged_table.docx\",\n      \"target\": \"word/document.xml:w:fldChar,word/document.xml:w:instrText\",\n      \"hint\": \"\",\n      \"page\": null,\n      \"message\": \"已按配置跳过高风险对象「fields」（2 处），结果标记为部分替换\"\n    }\n  ],\n  \"findings_truncated\": false,\n  \"artifacts\": [],\n  \"summary\": {\n    \"total_hits\": 3,\n    \"file_count\": 1,\n    \"files\": [\n      {\n        \"filename\": \"contract_merged_table.docx\",\n        \"sha256\": \"fc4e6f23cf3472eb7bd0a9c6947f1b796aceca02e955b1acaac186caadabeddb\",\n        \"hit_count\": 3,\n        \"matches\": [\n          {\n            \"location\": \"p[3]\",\n            \"rule_id\": \"r1\",\n            \"matched\": \"甲科技有限公司\",\n            \"context\": \"26-019｜适用主体：甲科技有限公司\"\n          },\n          {\n            \"location\": \"table[0].r[4].c[3].p[0]\",\n            \"rule_id\": \"r2\",\n            \"matched\": \"180,000\",\n            \"context\": \"180,000\"\n          },\n          {\n            \"location\": \"table[1].r[0].c[0].p[0]\",\n            \"rule_id\": \"r1\",\n            \"matched\": \"甲科技有限公司\",\n            \"context\": \"甲方：甲科技有限公司\"\n          }\n        ]\n      }\n    ],\n    \"skipped_object_kinds\": [\n      \"fields\"\n    ],\n    \"partial_applied\": true\n  },\n  \"plan_token\": \"de42b49f870503e94df69b73ee9575d97027fa3475540a4e3f44c8fd1891c7be\",\n  \"tool_version\": \"0.0.1\",\n  \"executed_at\": null,\n  \"operator_user_id\": null,\n  \"error_code\": null,\n  \"error_message\": null\n}",
+  "replace_apply_json": "{\n  \"schema_version\": \"word_ops.v1\",\n  \"job_id\": \"demo-replace-apply\",\n  \"op\": \"replace_apply\",\n  \"status\": \"ok\",\n  \"completeness\": \"partial_applied\",\n  \"executor\": \"local_client\",\n  \"executed_layers\": [\n    \"structure\"\n  ],\n  \"degraded\": false,\n  \"isolation_level\": null,\n  \"source_hashes\": {\n    \"input_0\": \"fc4e6f23cf3472eb7bd0a9c6947f1b796aceca02e955b1acaac186caadabeddb\"\n  },\n  \"source_digests\": [\n    {\n      \"input_index\": 0,\n      \"ref_kind\": \"local_path\",\n      \"ref_id\": null,\n      \"sha256\": \"fc4e6f23cf3472eb7bd0a9c6947f1b796aceca02e955b1acaac186caadabeddb\",\n      \"digest_origin\": \"server_verified\"\n    }\n  ],\n  \"findings\": [\n    {\n      \"severity\": \"warning\",\n      \"code\": \"REPLACE_SKIPPED_FIELDS\",\n      \"layer\": \"structure\",\n      \"location\": \"contract_merged_table.docx\",\n      \"target\": \"word/document.xml:w:fldChar,word/document.xml:w:instrText\",\n      \"hint\": \"\",\n      \"page\": null,\n      \"message\": \"已按配置跳过高风险对象「fields」（2 处），结果标记为部分替换\"\n    }\n  ],\n  \"findings_truncated\": false,\n  \"artifacts\": [\n    {\n      \"artifact_id\": null,\n      \"role\": \"replaced_copy\",\n      \"filename\": \"contract_merged_table_已替换副本.docx\",\n      \"sha256\": \"25045039e5f8a9a9cf1018cf0637648ff6b995eaade8b930356b3e0832c8ecdf\",\n      \"byte_size\": 38123,\n      \"is_incomplete_rescue\": false,\n      \"missing_items\": []\n    }\n  ],\n  \"summary\": {\n    \"total_hits\": 3,\n    \"file_count\": 1,\n    \"files\": [\n      {\n        \"filename\": \"contract_merged_table.docx\",\n        \"sha256\": \"fc4e6f23cf3472eb7bd0a9c6947f1b796aceca02e955b1acaac186caadabeddb\",\n        \"hit_count\": 3,\n        \"matches\": [\n          {\n            \"location\": \"p[3]\",\n            \"rule_id\": \"r1\",\n            \"matched\": \"甲科技有限公司\",\n            \"context\": \"26-019｜适用主体：甲科技有限公司\"\n          },\n          {\n            \"location\": \"table[0].r[4].c[3].p[0]\",\n            \"rule_id\": \"r2\",\n            \"matched\": \"180,000\",\n            \"context\": \"180,000\"\n          },\n          {\n            \"location\": \"table[1].r[0].c[0].p[0]\",\n            \"rule_id\": \"r1\",\n            \"matched\": \"甲科技有限公司\",\n            \"context\": \"甲方：甲科技有限公司\"\n          }\n        ]\n      }\n    ],\n    \"skipped_object_kinds\": [\n      \"fields\"\n    ],\n    \"partial_applied\": true\n  },\n  \"plan_token\": null,\n  \"tool_version\": \"0.0.1\",\n  \"executed_at\": null,\n  \"operator_user_id\": null,\n  \"error_code\": null,\n  \"error_message\": null\n}",
+  "diff_md": "# 双文档差异对比报告：contract_merged_table.docx ↔ contract_merged_table_已替换副本.docx\n\n- 段落变更条目：1\n- 表格结构/内容变更：2\n- 节与页眉页脚变更：0\n- **版式提示**：未完成版式视觉对比（当前仅包含文本与结构级差异）。\n\n## 一、段落差异\n- **[修改]** L4 → R4\n  - 原文：合同编号：DEMO-2026-019｜适用主体：甲科技有限公司\n  - 新文：合同编号：DEMO-2026-019｜适用主体：丙数字科技有限公司\n\n## 二、表格差异\n- 表格 1：表格内容或行数变化（左 5 行 → 右 5 行）\n- 表格 2：表格内容或行数变化（左 1 行 → 右 1 行）",
+  "diff_json": "{\n  \"schema_version\": \"word_ops.v1\",\n  \"job_id\": \"demo-diff\",\n  \"op\": \"diff\",\n  \"status\": \"ok\",\n  \"completeness\": \"complete\",\n  \"executor\": \"local_client\",\n  \"executed_layers\": [\n    \"structure\"\n  ],\n  \"degraded\": true,\n  \"isolation_level\": null,\n  \"source_hashes\": {\n    \"input_0\": \"fc4e6f23cf3472eb7bd0a9c6947f1b796aceca02e955b1acaac186caadabeddb\",\n    \"input_1\": \"25045039e5f8a9a9cf1018cf0637648ff6b995eaade8b930356b3e0832c8ecdf\"\n  },\n  \"source_digests\": [\n    {\n      \"input_index\": 0,\n      \"ref_kind\": \"local_path\",\n      \"ref_id\": null,\n      \"sha256\": \"fc4e6f23cf3472eb7bd0a9c6947f1b796aceca02e955b1acaac186caadabeddb\",\n      \"digest_origin\": \"server_verified\"\n    },\n    {\n      \"input_index\": 1,\n      \"ref_kind\": \"local_path\",\n      \"ref_id\": null,\n      \"sha256\": \"25045039e5f8a9a9cf1018cf0637648ff6b995eaade8b930356b3e0832c8ecdf\",\n      \"digest_origin\": \"server_verified\"\n    }\n  ],\n  \"findings\": [],\n  \"findings_truncated\": false,\n  \"artifacts\": [\n    {\n      \"artifact_id\": null,\n      \"role\": \"diff_report\",\n      \"filename\": \"diff_report.json\",\n      \"sha256\": \"179f630d5ae1f167c8ac987de9c19969a51fca4afc71119f9e6b7961758becac\",\n      \"byte_size\": 1002,\n      \"is_incomplete_rescue\": false,\n      \"missing_items\": []\n    },\n    {\n      \"artifact_id\": null,\n      \"role\": \"diff_report_markdown\",\n      \"filename\": \"diff_report.md\",\n      \"sha256\": \"fcfa12ffbbe2dc5541378eacdd329b8e1502a7d4acb76cfc825dca5be114972c\",\n      \"byte_size\": 672,\n      \"is_incomplete_rescue\": false,\n      \"missing_items\": []\n    }\n  ],\n  \"summary\": {\n    \"paragraph_change_count\": 1,\n    \"table_change_count\": 2,\n    \"section_change_count\": 0,\n    \"is_identical\": false,\n    \"markdown_preview\": \"# 双文档差异对比报告：contract_merged_table.docx ↔ contract_merged_table_已替换副本.docx\\n\\n- 段落变更条目：1\\n- 表格结构/内容变更：2\\n- 节与页眉页脚变更：0\\n- **版式提示**：未完成版式视觉对比（当前仅包含文本与结构级差异）。\\n\\n## 一、段落差异\\n- **[修改]** L4 → R4\\n  - 原文：合同编号：DEMO-2026-019｜适用主体：甲科技有限公司\\n  - 新文：合同编号：DEMO-2026-019｜适用主体：丙数字科技有限公司\\n\\n## 二、表格差异\\n- 表格 1：表格内容或行数变化（左 5 行 → 右 5 行）\\n- 表格 2：表格内容或行数变化（左 1 行 → 右 1 行）\\n\\n\"\n  },\n  \"plan_token\": null,\n  \"tool_version\": \"0.0.1\",\n  \"executed_at\": null,\n  \"operator_user_id\": null,\n  \"error_code\": null,\n  \"error_message\": null\n}",
+  "colwidth_items": [
+    {
+      "header": "序号",
+      "density": 2.8,
+      "width_in": 0.59,
+      "ratio_pct": 9.5,
+      "color": "#18181b"
+    },
+    {
+      "header": "证据名称",
+      "density": 18.7,
+      "width_in": 1.63,
+      "ratio_pct": 26.0,
+      "color": "#3f3f46"
+    },
+    {
+      "header": "证明目的",
+      "density": 44.7,
+      "width_in": 3.45,
+      "ratio_pct": 55.0,
+      "color": "#52525b"
+    },
+    {
+      "header": "页码",
+      "density": 3.8,
+      "width_in": 0.59,
+      "ratio_pct": 9.5,
+      "color": "#b45309"
+    }
+  ],
+  "genres": [
+    {
+      "key": "complaint",
+      "label": "起诉状",
+      "font": "宋体",
+      "body_pt": "14.0 pt",
+      "line_spacing": "1.5",
+      "margins": "25.4 / 25.4 / 31.8 / 31.8 mm",
+      "include_toc": false,
+      "borderless_signature": false
+    },
+    {
+      "key": "appeal",
+      "label": "上诉状",
+      "font": "宋体",
+      "body_pt": "14.0 pt",
+      "line_spacing": "1.5",
+      "margins": "25.4 / 25.4 / 31.8 / 31.8 mm",
+      "include_toc": false,
+      "borderless_signature": false
+    },
+    {
+      "key": "defense",
+      "label": "答辩状",
+      "font": "宋体",
+      "body_pt": "14.0 pt",
+      "line_spacing": "1.5",
+      "margins": "25.4 / 25.4 / 31.8 / 31.8 mm",
+      "include_toc": false,
+      "borderless_signature": false
+    },
+    {
+      "key": "procedural",
+      "label": "程序性申请书",
+      "font": "宋体",
+      "body_pt": "14.0 pt",
+      "line_spacing": "1.5",
+      "margins": "37.0 / 35.0 / 28.0 / 26.0 mm",
+      "include_toc": true,
+      "borderless_signature": false
+    },
+    {
+      "key": "contract",
+      "label": "合同 / 协议",
+      "font": "宋体",
+      "body_pt": "12.0 pt",
+      "line_spacing": "1.4",
+      "margins": "25.4 / 25.4 / 25.4 / 25.4 mm",
+      "include_toc": true,
+      "borderless_signature": true
+    },
+    {
+      "key": "legal_opinion",
+      "label": "法律意见 / 代理词",
+      "font": "宋体",
+      "body_pt": "12.0 pt",
+      "line_spacing": "1.4",
+      "margins": "25.4 / 25.4 / 31.8 / 31.8 mm",
+      "include_toc": true,
+      "borderless_signature": true
+    },
+    {
+      "key": "letter",
+      "label": "律师函 / 催告函",
+      "font": "宋体",
+      "body_pt": "12.0 pt",
+      "line_spacing": "1.4",
+      "margins": "25.4 / 25.4 / 25.4 / 25.4 mm",
+      "include_toc": false,
+      "borderless_signature": true
+    },
+    {
+      "key": "review_opinion",
+      "label": "审查意见",
+      "font": "宋体",
+      "body_pt": "12.0 pt",
+      "line_spacing": "1.4",
+      "margins": "25.4 / 25.4 / 28.0 / 28.0 mm",
+      "include_toc": true,
+      "borderless_signature": true
+    },
+    {
+      "key": "evidence_catalog",
+      "label": "证据目录",
+      "font": "宋体",
+      "body_pt": "10.5 pt",
+      "line_spacing": "1.15",
+      "margins": "25.4 / 25.4 / 25.4 / 25.4 mm",
+      "include_toc": false,
+      "borderless_signature": false
+    },
+    {
+      "key": "general",
+      "label": "通用文书",
+      "font": "继承默认",
+      "body_pt": "继承默认",
+      "line_spacing": "继承默认",
+      "margins": "继承默认",
+      "include_toc": false,
+      "borderless_signature": false
+    }
+  ],
+  "downloads": [
+    {
+      "title": "民事起诉状（司法公文版式）",
+      "desc": "parse_judicial_markdown_to_docx 生成",
+      "href": "outputs/complaint_judicial.docx",
+      "size": "37.1 KB"
+    },
+    {
+      "title": "采购报价单（合并单元格 + 无框签署）",
+      "desc": "parse_html_to_docx 内置标准库解析生成",
+      "href": "outputs/contract_merged_table.docx",
+      "size": "37.2 KB"
+    },
+    {
+      "title": "批量替换定稿副本",
+      "desc": "两阶段 plan_token 校验后生成（原件只读）",
+      "href": "outputs/replaced/contract_merged_table_已替换副本.docx",
+      "size": "37.2 KB"
+    },
+    {
+      "title": "模板体检 JSON 报告",
+      "desc": "WordJobResult（word_ops.v1 严格 snake_case）",
+      "href": "outputs/inspect_report.json",
+      "size": "2.2 KB"
+    }
+  ],
+  "snippets": {
+    "markdown": "from docx import Document\nfrom docx_kit import parse_judicial_markdown_to_docx\n\ndoc = Document()\nparse_judicial_markdown_to_docx(doc, markdown_text)\ndoc.save(\"complaint_judicial.docx\")",
+    "html": "from docx import Document\nfrom docx_kit import parse_html_to_docx\n\n# 内置纯标准库 HTML 解析器，无需安装任何私有包\ndoc = Document()\nparse_html_to_docx(doc, html_with_merged_table, doc_genre=\"contract\")\ndoc.save(\"contract_merged_table.docx\")",
+    "replace": "from docx_kit.docx_batch_replace import run_batch_replace\nfrom docx_kit.word_ops_types import ReplaceRule\n\nrules = [\n    ReplaceRule(rule_id=\"r1\", find=\"甲科技有限公司\", replace=\"丙数字科技有限公司\"),\n    ReplaceRule(rule_id=\"r2\", find=\"180,000\", replace=\"198,000\"),\n]\n# 阶段一：Dry-Run 生成 plan_token，不写文件（contract 含目录域，显式跳过 fields）\nplan = run_batch_replace([\"contract.docx\"], rules, apply=False, skip_object_kinds=(\"fields\",))\n# 阶段二：校验 plan_token 后生成替换副本（原件只读）\nresult = run_batch_replace(\n    [\"contract.docx\"],\n    rules,\n    apply=True,\n    plan_token=plan.plan_token,\n    skip_object_kinds=(\"fields\",),\n    out_dir=\"./replaced\",\n)",
+    "diff": "from docx_kit.docx_diff import diff_docx\n\nresult = diff_docx(\"contract_v1.docx\", \"contract_v2.docx\", out_dir=\"./diff\")\nprint(result.model_dump_json(indent=2))",
+    "inspect": "from docx_kit.docx_inspector import inspect_template_docx\n\nreport = inspect_template_docx(\"complaint_judicial.docx\", genre=\"complaint\")\nprint(report.status, len(report.findings))"
+  }
+}

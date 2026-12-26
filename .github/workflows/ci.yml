@@ -1,0 +1,94 @@
+name: CI
+
+# GitHub 侧质量门禁：Python 规范/单测/打包 + Demo 静态站构建校验。
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docx-kit-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-gate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.12', '3.13']
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 安装依赖与开发工具
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" ruff build twine
+
+      - name: Ruff 代码检查
+        run: ruff check .
+
+      - name: 单元测试
+        run: pytest tests -q -p no:twisted
+
+      - name: 构建 wheel 与 sdist 并校验元数据
+        if: matrix.python-version == '3.12'
+        run: |
+          python -m build
+          twine check dist/*
+          python -c "
+          import glob, zipfile
+          whl = glob.glob('dist/docx_kit-*.whl')[0]
+          with zipfile.ZipFile(whl) as zf:
+              leaked = [n for n in zf.namelist() if 'demo' in n]
+          assert not leaked, f'demo files leaked into wheel: {leaked}'
+          print('wheel clean:', whl)
+          "
+
+  demo-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 生成 Demo 数据与示例产物
+        run: |
+          pip install -e .
+          python demo/build_demo.py
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.27.0
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: demo/pnpm-lock.yaml
+
+      - name: 安装 Demo 依赖并校验构建
+        working-directory: demo
+        env:
+          VITE_PAGES_BASE: /docx-kit/
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm typecheck
+          pnpm build

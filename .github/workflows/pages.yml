@@ -1,0 +1,87 @@
+name: 部署介绍页到 GitHub Pages
+
+# 产物 demo/dist 发布到 https://tilo-ui.github.io/docx-kit/。
+# 前置条件：仓库 Settings → Pages → Build and deployment → Source 选 GitHub Actions。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'demo/**'
+      - 'src/**'
+      - 'README.md'
+      - 'pyproject.toml'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装 docx-kit 并生成示例产物与数据
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+          python demo/build_demo.py
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.27.0
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: demo/pnpm-lock.yaml
+
+      - name: 安装 Demo 依赖
+        working-directory: demo
+        run: pnpm install --frozen-lockfile
+
+      - name: Demo 类型检查
+        working-directory: demo
+        run: pnpm typecheck
+
+      - name: 构建 Demo 静态站（注入 Pages 子路径 base）
+        working-directory: demo
+        env:
+          VITE_PAGES_BASE: /docx-kit/
+        run: pnpm build
+
+      - name: 配置 Pages
+        uses: actions/configure-pages@v5
+
+      - name: 上传站点产物
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: demo/dist
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: 部署到 GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

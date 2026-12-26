@@ -1,0 +1,109 @@
+name: 发布到 PyPI
+
+# 推送 v* Tag（如 v0.0.1）或手动触发：校验版本与 CHANGELOG → 门禁 → 发布至 PyPI。
+#
+# 前置条件（推荐 OIDC Trusted Publishing，无需长期 API Token）：
+#   1. 在 PyPI 项目设置（或 Pending Publisher）登记：
+#      Owner: tilo-ui | Repo: docx-kit | Workflow: publish.yml | Environment: pypi
+#   2. 若先发 TestPyPI 演练，可手动触发时选择 testpypi。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: 发布目标
+        type: choice
+        options:
+          - pypi
+          - testpypi
+        default: testpypi
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docx-kit-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 校验版本与 CHANGELOG
+        run: |
+          set -euo pipefail
+          VERSION="$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "v${VERSION}" ]; then
+            echo "✘ Tag ${GITHUB_REF_NAME} 与 pyproject.toml 版本 ${VERSION} 不一致（期望 v${VERSION}）" >&2
+            exit 1
+          fi
+          if ! grep -qE "^## \[${VERSION}\]" CHANGELOG.md; then
+            echo "✘ CHANGELOG.md 缺少 ${VERSION} 版本段落" >&2
+            exit 1
+          fi
+          echo ">> 准备发布 docx-kit==${VERSION}"
+
+      - name: 质量门禁与构建
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]" ruff build twine
+          ruff check .
+          pytest tests -q -p no:twisted
+          python -m build
+          twine check dist/*
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+  publish-testpypi:
+    if: github.event_name == 'workflow_dispatch' && inputs.repository == 'testpypi'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/docx-kit
+    permissions:
+      id-token: write
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: 发布到 TestPyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.repository == 'pypi')
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/docx-kit
+    permissions:
+      id-token: write
+    steps:
+      - name: 下载构建产物
+        uses: actions/download-artifact@v4
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: 发布到 PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1

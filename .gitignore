@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+.publish-state
+
+# Node / Demo
+demo/node_modules/
+demo/dist/
+demo/public/outputs/
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
