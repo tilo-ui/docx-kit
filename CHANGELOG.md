@@ -7,6 +7,13 @@
 - 破坏性变更须递增主版本号，或在过渡期保留旧入口别名并注明计划移除版本。
 - 发布至公网 PyPI 前须补齐对应版本段落，严禁同版本号覆盖重发。
 
+## [0.0.2] - 2026-12-26
+
+### 新增
+
+- **标准版式样板与双模式特征提取**（`docx_kit.template_style_profile`）：支持生成标准样板、双模式提取 `.docx`/`.dotx` 版式特征及套版强制覆盖，并在 `docx_kit` 顶层重导出（`tilo_export.template_style_profile` 同步通过兼容别名暴露）。
+- **`docx_inspector` 增强**：模板体检链路支持调用 `extract_template_style_profile`。
+
 ## [0.0.1] - 2026-12-26
 
 ### 首发公开版本
