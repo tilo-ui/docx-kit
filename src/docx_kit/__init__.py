@@ -72,6 +72,13 @@ from .docx_table_renderer import render_table
 from .genre_profiles import genre_features, resolve_doc_genre
 from .template_config import resolve_genre_template
 from .document_style_profile import profile_from_template_settings
+from .template_style_profile import (
+    STARTER_TEMPLATE_FILENAME,
+    apply_style_profile_to_document,
+    build_starter_template_docx,
+    extract_template_style_profile,
+    extract_template_style_profile_from_document,
+)
 from .draftsman import Draftsman
 from .template_config import (
     DOCUMENT_TEMPLATE_CONFIG,
@@ -90,9 +97,14 @@ __all__ = [
     "DocumentTemplateConfig",
     "DocxBuilder",
     "LegalDocxBuilder",
+    "STARTER_TEMPLATE_FILENAME",
     "Draftsman",
     "__version__",
+    "apply_style_profile_to_document",
+    "build_starter_template_docx",
     "evaluate_docx",
+    "extract_template_style_profile",
+    "extract_template_style_profile_from_document",
     "genre_features",
     "render_table",
     "resolve_doc_genre",

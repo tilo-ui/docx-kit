@@ -76,7 +76,7 @@ def build_path_leak_regex(extra_roots: Sequence[str] | None = None) -> re.Patter
 
 
 _PATH_LEAK_RE = build_path_leak_regex()
-TEMPLATE_RULE_VERSION = "template-check.v1"
+TEMPLATE_RULE_VERSION = "template-check.v2"
 _SIGNATURE_RE = re.compile(
     r"^(?:具状人|起诉人|申请人|上诉人|答辩人|被上诉人|委托代理人|代理人|"
     r"法定代表人|负责人|签字|盖章)\s*[：:]?"
@@ -833,9 +833,12 @@ def inspect_template_docx(
     import shutil
 
     try:
+        from .template_style_profile import extract_template_style_profile
+
         doc = Document(str(copy_path))
         font_set = set(allowed_fonts) if allowed_fonts else set(ALLOWED_FONTS)
         findings = _check_template_static_details(doc, font_set)
+        style_profile = extract_template_style_profile(copy_path)
         executed_layers: list[str] = ["structure", "font_static"]
         degraded = True
         render_status = "disabled"
@@ -890,6 +893,9 @@ def inspect_template_docx(
                 "template_passed": template_passed,
                 "blocking_count": blocking_count,
                 "warning_count": warning_count,
+                "style_profile": style_profile,
+                "style_profile_mode": style_profile.get("extraction_mode"),
+                "is_starter_template": bool(style_profile.get("is_starter_template")),
             },
             tool_version=__version__,
         )
