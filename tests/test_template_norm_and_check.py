@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 from docx import Document
 
-from tilo_common.schema.word_ops import ResolvedWordJob, WordJobRequest
 from docx_kit.docx_inspector import build_path_leak_regex, inspect_template_docx
 from docx_kit.docx_script_kit import LegalDocxBuilder
 from docx_kit.docx_template_norm import (
@@ -157,6 +156,9 @@ def test_evaluate_docx_corrupt_returns_blocking_defect(tmp_path: Path) -> None:
 
 
 def test_word_ops_strict_cross_case_validation() -> None:
+    word_ops = pytest.importorskip("tilo_common.schema.word_ops")
+    ResolvedWordJob = word_ops.ResolvedWordJob
+    WordJobRequest = word_ops.WordJobRequest
     with pytest.raises(ValueError, match="跨案"):
         WordJobRequest(
             job_id="j1",

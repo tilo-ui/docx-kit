@@ -27,10 +27,13 @@ from docx_kit.draftsman import Draftsman
 
 try:
     from utils.session.context import user_nickname_var
+
+    _HAS_HOST_CONTEXT = True
 except ImportError:
     from contextvars import ContextVar
 
     user_nickname_var = ContextVar("user_nickname", default="")
+    _HAS_HOST_CONTEXT = False
 
 
 def test_html_comment_pipeline_conversion():
@@ -75,8 +78,9 @@ def test_draftsman_renders_native_comments():
         assert len(comments_list) == 1, "原生批注应该被创建且有且仅有1个"
         comment = comments_list[0]
         assert comment.text.strip() == "原生批注", "批注内容不符"
-        assert comment.author == "李四律师", (
-            f"批注作者应显示为上下文中的律师昵称，当前为: {comment.author}"
+        expected_author = "李四律师" if _HAS_HOST_CONTEXT else "Tilo 田螺"
+        assert comment.author == expected_author, (
+            f"批注作者应为 {expected_author}，当前为: {comment.author}"
         )
     finally:
         user_nickname_var.reset(token)

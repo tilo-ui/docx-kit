@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from docx import Document
 from docx.oxml.ns import qn
 from docx_kit.draftsman import Draftsman
@@ -320,7 +321,9 @@ class TestHtmlToDocxTablePipeline:
         When 经 html_to_normalized_markdown → Draftsman._parse_markdown_to_docx 导出
         Then docx 中表格行数 = 3（表头 + 2 数据），单元格内容完整保留
         """
-        from tools.doc_ir.html_pipeline import html_to_normalized_markdown
+        html_to_normalized_markdown = pytest.importorskip(
+            "tools.doc_ir.html_pipeline"
+        ).html_to_normalized_markdown
 
         html = """<table>
 <thead><tr><th>序号</th><th>证据名称</th><th>证明目的</th></tr></thead>
@@ -361,7 +364,9 @@ class TestHtmlToDocxTablePipeline:
         When 经完整管道导出
         Then docx XML body 中应存在 w:tbl 元素，证明表格被渲染为 Word 表格结构
         """
-        from tools.doc_ir.html_pipeline import html_to_normalized_markdown
+        html_to_normalized_markdown = pytest.importorskip(
+            "tools.doc_ir.html_pipeline"
+        ).html_to_normalized_markdown
 
         html = """<table>
 <thead><tr><th>序号</th><th>证据名称</th></tr></thead>
@@ -386,7 +391,9 @@ class TestHtmlToDocxTablePipeline:
         When 经完整管道导出
         Then docx 应含 1 个表格，表格行数完整（表头 + 2 数据行），数据行内容不丢失
         """
-        from tools.doc_ir.html_pipeline import html_to_normalized_markdown
+        html_to_normalized_markdown = pytest.importorskip(
+            "tools.doc_ir.html_pipeline"
+        ).html_to_normalized_markdown
 
         html = """<h2>证据清单</h2>
 <p>以下是证据目录：</p>
