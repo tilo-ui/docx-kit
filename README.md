@@ -1,4 +1,4 @@
-# docx-kit
+# tilo-docx-kit
 
 Python Word / DOCX 生成、排版与质检工具包（[github.com/tilo-ui/docx-kit](https://github.com/tilo-ui/docx-kit)）。
 
@@ -15,7 +15,7 @@ Python Word / DOCX 生成、排版与质检工具包（[github.com/tilo-ui/docx-
 ## 安装
 
 ```bash
-pip install docx-kit
+pip install tilo-docx-kit
 ```
 
 > 仅依赖公网包（`python-docx`、`pydantic`、`lxml`），开箱可用。原 `tilo_export` 模块路径与 `tilo-export` CLI 在过渡期内保留向后兼容别名。

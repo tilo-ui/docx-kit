@@ -1,6 +1,6 @@
 # Changelog
 
-本文件记录 `docx-kit` 对外可见的变更。结构参考 Keep a Changelog，版本遵循 SemVer。
+本文件记录 `tilo-docx-kit` 对外可见的变更。结构参考 Keep a Changelog，版本遵循 SemVer。
 
 约定：
 
@@ -11,7 +11,7 @@
 
 ### 首发公开版本
 
-- **包名与仓库**：以 `docx-kit`（主模块 `docx_kit`、主 CLI `docx-kit`）开源发布至 `https://github.com/tilo-ui/docx-kit`，采用 MIT 许可证。
+- **包名与仓库**：PyPI 发行包名 `tilo-docx-kit`（主模块 `docx_kit`、主 CLI `docx-kit`），开源仓库 `https://github.com/tilo-ui/docx-kit`，采用 MIT 许可证。
 - **核心排版与转换能力**：
   - `DocxBuilder` / `LegalDocxBuilder`：统一 Word 样式注入、底稿模式（`base_docx`）与 10 类法律文种预设。
   - `parse_markdown_to_docx` / `parse_judicial_markdown_to_docx` / `parse_json_to_docx` / `parse_html_to_docx`：支持 Markdown、司法公文、TipTap JSON 与富文本 HTML（含 `colspan` / `rowspan` 合并与无框签署表）直转 `.docx`。

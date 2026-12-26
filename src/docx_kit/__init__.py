@@ -7,9 +7,12 @@ from importlib.metadata import PackageNotFoundError, version as _pkg_version
 try:
     # 版本号唯一事实来源为已安装发行包的元数据，避免源码硬编码与实际制品版本脱节
     try:
-        __version__ = _pkg_version("docx-kit")
+        __version__ = _pkg_version("tilo-docx-kit")
     except PackageNotFoundError:
-        __version__ = _pkg_version("tilo-export")
+        try:
+            __version__ = _pkg_version("docx-kit")
+        except PackageNotFoundError:
+            __version__ = _pkg_version("tilo-export")
 except PackageNotFoundError:  # pragma: no cover - 源码直跑（未安装）场景
     __version__ = "0.0.0"
 

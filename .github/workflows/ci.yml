@@ -49,7 +49,7 @@ jobs:
           twine check dist/*
           python -c "
           import glob, zipfile
-          whl = glob.glob('dist/docx_kit-*.whl')[0]
+          whl = glob.glob('dist/tilo_docx_kit-*.whl')[0]
           with zipfile.ZipFile(whl) as zf:
               leaked = [n for n in zf.namelist() if 'demo' in n]
           assert not leaked, f'demo files leaked into wheel: {leaked}'

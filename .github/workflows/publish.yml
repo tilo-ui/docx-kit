@@ -51,7 +51,7 @@ jobs:
             echo "✘ CHANGELOG.md 缺少 ${VERSION} 版本段落" >&2
             exit 1
           fi
-          echo ">> 准备发布 docx-kit==${VERSION}"
+          echo ">> 准备发布 tilo-docx-kit==${VERSION}"
 
       - name: 质量门禁与构建
         run: |
@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: testpypi
-      url: https://test.pypi.org/p/docx-kit
+      url: https://test.pypi.org/p/tilo-docx-kit
     permissions:
       id-token: write
     steps:
@@ -95,7 +95,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/p/docx-kit
+      url: https://pypi.org/p/tilo-docx-kit
     permissions:
       id-token: write
     steps:

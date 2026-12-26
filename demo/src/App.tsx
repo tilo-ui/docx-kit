@@ -42,7 +42,7 @@ export function App() {
 
   const copyInstall = () => {
     if (!navigator.clipboard) return;
-    navigator.clipboard.writeText('pip install docx-kit').then(() => {
+    navigator.clipboard.writeText('pip install tilo-docx-kit').then(() => {
       setCopiedInstall(true);
       window.setTimeout(() => setCopiedInstall(false), 1200);
     });
@@ -54,7 +54,7 @@ export function App() {
         <div className="topbar-inner">
           <div className="brand">
             <img className="brand-logo" src="assets/tilo_logo_512.png" alt="Tilo" />
-            <span>docx-kit</span>
+            <span>tilo-docx-kit</span>
             <span className="badge">v{data.version}</span>
             <span className="badge badge-mit">MIT</span>
           </div>
@@ -105,7 +105,7 @@ export function App() {
               原生修订定稿与双文档差异对比。
             </p>
             <div className="install-box">
-              <code>pip install docx-kit</code>
+              <code>pip install tilo-docx-kit</code>
               <button className="copy-btn" type="button" onClick={copyInstall}>
                 {copiedInstall ? '已复制' : '复制'}
               </button>
@@ -427,7 +427,7 @@ export function App() {
 
         <footer className="footer">
           <div>
-            <code>docx-kit</code> v{data.version} ·{' '}
+            <code>tilo-docx-kit</code> v{data.version} ·{' '}
             <a
               href="https://github.com/tilo-ui/docx-kit"
               target="_blank"

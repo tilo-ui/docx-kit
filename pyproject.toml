@@ -3,7 +3,7 @@ requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "docx-kit"
+name = "tilo-docx-kit"
 version = "0.0.1"
 description = "DOCX toolkit for Python: Markdown/HTML/TipTap to Word, legal document presets, adaptive table layout, template inspection, batch replace, revisions & diff"
 readme = "README.md"
