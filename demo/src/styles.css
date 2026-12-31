@@ -404,13 +404,14 @@ a:hover {
 
 .tab-btn {
   position: relative;
-  padding: 10px 14px;
+  padding: 9px 11px;
   border-radius: 8px 8px 0 0;
   border: none;
   background: transparent;
   color: var(--text-sub);
   font-size: 13px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: opacity 0.12s ease, transform 0.12s ease;
 }
@@ -816,6 +817,90 @@ a:hover {
   color: var(--status-success-fg);
 }
 
+.risk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.risk-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+}
+
+.risk-high {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.risk-medium {
+  background: var(--status-warning-bg);
+  color: var(--status-warning-fg);
+}
+
+.risk-low {
+  background: var(--status-muted-bg);
+  color: var(--status-muted-fg);
+}
+
+:root[data-theme="dark"] .risk-high {
+  background: #450a0a;
+  color: #fca5a5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] .risk-high {
+    background: #450a0a;
+    color: #fca5a5;
+  }
+}
+
+.action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.action-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-sub);
+}
+
+.action-item code {
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--desktop-control-bg);
+  border: 1px solid var(--desktop-border-neutral);
+}
+
+.meta-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.meta-grid code {
+  display: inline-block;
+  margin-top: 4px;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
 .colwidth-bar {
   display: flex;
   width: 100%;
@@ -881,7 +966,8 @@ a:hover {
   .hero,
   .split,
   .card-grid,
-  .downloads-grid {
+  .downloads-grid,
+  .meta-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 

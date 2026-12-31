@@ -4,9 +4,17 @@ interface CodeBlockProps {
   title: string;
   code: string;
   copyable?: boolean;
+  copyLabel?: string;
+  copiedLabel?: string;
 }
 
-export function CodeBlock({ title, code, copyable = false }: CodeBlockProps) {
+export function CodeBlock({
+  title,
+  code,
+  copyable = false,
+  copyLabel = '复制',
+  copiedLabel = '已复制',
+}: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
 
   const handleCopy = () => {
@@ -23,7 +31,7 @@ export function CodeBlock({ title, code, copyable = false }: CodeBlockProps) {
         <span>{title}</span>
         {copyable ? (
           <button type="button" onClick={handleCopy}>
-            {copied ? '已复制' : '复制'}
+            {copied ? copiedLabel : copyLabel}
           </button>
         ) : null}
       </div>

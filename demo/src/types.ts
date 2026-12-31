@@ -24,6 +24,29 @@ export interface DownloadItem {
   size: string;
 }
 
+export interface DiffRiskCounts {
+  high: number;
+  medium: number;
+  low: number;
+}
+
+export interface SuggestedCommentAction {
+  op: string;
+  target_text: string;
+  comment: string;
+}
+
+export interface TemplateProfileSummary {
+  extraction_mode: string;
+  is_starter_template: boolean;
+  schema_version: string;
+  page_size: string;
+  margins: string;
+  matched_anchor_count: number;
+  missing_anchor_count: number;
+  style_keys: string[];
+}
+
 export interface DemoData {
   version: string;
   built_at: string;
@@ -37,6 +60,13 @@ export interface DemoData {
   replace_apply_json: string;
   diff_md: string;
   diff_json: string;
+  diff_risk_counts: DiffRiskCounts;
+  diff_suggested_actions: SuggestedCommentAction[];
+  comments_json: string;
+  commented_href: string;
+  template_href: string;
+  template_profile_json: string;
+  template_profile_summary: TemplateProfileSummary;
   colwidth_items: ColWidthItem[];
   genres: GenreItem[];
   downloads: DownloadItem[];
@@ -45,6 +75,9 @@ export interface DemoData {
     html: string;
     replace: string;
     diff: string;
+    comments: string;
+    comments_cli: string;
+    template: string;
     inspect: string;
   };
 }
