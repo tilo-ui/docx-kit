@@ -401,3 +401,75 @@ def test_cli_comments_append_envelope_and_rel_type_dedup(
     with zipfile.ZipFile(out_docx2, "r") as zf:
         rels_xml = zf.read("word/_rels/document.xml.rels").decode("utf-8")
     assert rels_xml.count("relationships/comments") == 1
+
+
+def test_semantic_changes_whitespace_del_ins_normalized() -> None:
+    """仅删除或插入空白时与相邻异类修订配对须归一化为 insert / delete 而非 replace。"""
+    xml_bytes = (
+        f'<w:document xmlns:w="{W_NS}"><w:body>'
+        '<w:p>'
+        '<w:del w:id="1" w:author="A"><w:r><w:delText xml:space="preserve"> </w:delText></w:r></w:del>'
+        '<w:ins w:id="2" w:author="A"><w:r><w:t>新增条款30日</w:t></w:r></w:ins>'
+        '</w:p>'
+        '<w:p>'
+        '<w:del w:id="3" w:author="A"><w:r><w:delText>删除违约金</w:delText></w:r></w:del>'
+        '<w:ins w:id="4" w:author="A"><w:r><w:t xml:space="preserve">  </w:t></w:r></w:ins>'
+        '</w:p>'
+        '</w:body></w:document>'
+    ).encode("utf-8")
+    chgs = extract_semantic_changes({"word/document.xml": xml_bytes})
+    assert len(chgs) == 2
+    assert chgs[0]["change_type"] == "insert"
+    assert chgs[0]["after_text"] == "新增条款30日"
+    assert chgs[1]["change_type"] == "delete"
+    assert chgs[1]["before_text"] == "删除违约金"
+
+
+def test_append_comments_exact_range_and_unmatched_warning(tmp_path: Path) -> None:
+    """精确子串范围批注（单 run 与跨普通 run 拆分保留格式）及未命中目标产生告警 finding。"""
+    src = tmp_path / "span.docx"
+    _make_docx(
+        src,
+        '<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>合同违约金为50万元整</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>付款期限</w:t></w:r><w:r><w:t>为30个工作日</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>备注</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>补充说明</w:t></w:r></w:p>',
+    )
+    out_dir = tmp_path / "span_out"
+    res = append_native_comments(
+        src,
+        out_dir,
+        [
+            {"target_text": "50万元", "author": "甲律师", "text": "核对金额上限"},
+            {"target_text": "期限为30个", "author": "乙律师", "text": "缩短至15日"},
+            {"target_text": "备注\t补充说明", "author": "丙律师", "text": "确认制表符定位"},
+            {"target_text": "原文中不存在的词", "author": "丁律师", "text": "兜底告警校验"},
+        ],
+    )
+    assert res.status == "ok"
+    assert res.summary["appended_count"] == 4
+    assert res.summary["fallback_count"] == 1
+    cmts = res.summary["comments"]
+    assert cmts[0]["matched"] is True and cmts[0]["range_scoped"] is True
+    assert cmts[1]["matched"] is True and cmts[1]["range_scoped"] is True
+    assert cmts[2]["matched"] is True and cmts[2]["paragraph_index"] == 2
+    assert cmts[3]["matched"] is False and cmts[3]["match_mode"] == "fallback_first_para"
+    assert any(f.code == "COMMENT_TARGET_NOT_FOUND" for f in res.findings)
+
+    out_docx = out_dir / res.artifacts[0].filename
+    with zipfile.ZipFile(out_docx, "r") as zf:
+        doc_xml = zf.read("word/document.xml").decode("utf-8")
+    root = etree.fromstring(doc_xml.encode("utf-8"))
+    ns = {"w": W_NS}
+    paras = root.findall(".//w:body/w:p", ns)
+    # 首段精确包裹“50万元”且保留前段加粗格式
+    p0_children = list(paras[0])
+    start_idx = next(i for i, e in enumerate(p0_children) if e.tag.endswith("commentRangeStart") and e.attrib.get(f"{{{W_NS}}}id") == "1")
+    end_idx = next(i for i, e in enumerate(p0_children) if e.tag.endswith("commentRangeEnd") and e.attrib.get(f"{{{W_NS}}}id") == "1")
+    scoped_text = "".join(t.text or "" for ch in p0_children[start_idx:end_idx] for t in ch.findall(".//w:t", ns))
+    assert scoped_text == "50万元"
+    # 第二段跨 run 精确包裹“期限为30个”
+    p1_children = list(paras[1])
+    s1 = next(i for i, e in enumerate(p1_children) if e.tag.endswith("commentRangeStart") and e.attrib.get(f"{{{W_NS}}}id") == "2")
+    e1 = next(i for i, e in enumerate(p1_children) if e.tag.endswith("commentRangeEnd") and e.attrib.get(f"{{{W_NS}}}id") == "2")
+    scoped_text1 = "".join(t.text or "" for ch in p1_children[s1:e1] for t in ch.findall(".//w:t", ns))
+    assert scoped_text1 == "期限为30个"

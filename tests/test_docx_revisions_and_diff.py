@@ -899,11 +899,13 @@ def test_diff_sdt_table_alignment_notes_sections_and_suggested_actions(
     sec_summary = report["section_changes"][0]["summary"]
     assert "纸张方向" in sec_summary and "{" not in sec_summary
     # 行对齐验证：tbl_a vs tbl_a_inserted 仅新增 1 行，不应报下方末行错位
-    _, total_cell_diffs, ins_rows, del_rows = diff_mod._diff_table_rows(
+    _, total_cell_diffs, ins_rows, del_rows, ins_previews, del_previews = diff_mod._diff_table_rows(
         [["编号", "内容"], ["1", "首行"], ["2", "末行"]],
         [["编号", "内容"], ["1", "首行"], ["1.5", "插行"], ["2", "末行"]],
     )
     assert total_cell_diffs == 0 and ins_rows == 1 and del_rows == 0
+    assert ins_previews and "1.5" in ins_previews[0]["text"]
+    assert del_previews == []
 
 
 def test_diff_large_anchorless_slice_marks_truncated(
@@ -926,6 +928,80 @@ def test_diff_large_anchorless_slice_marks_truncated(
     report = json.loads((tmp_path / "big_out" / "diff_report.json").read_text("utf-8"))
     assert report["paragraph_changes"][0]["truncated"] is True
     assert report["paragraph_changes"][0]["left_truncated_count"] == 10
+
+
+def test_diff_rels_normpath_table_risk_sdt_and_comment_linkage(tmp_path: Path) -> None:
+    """回归：rels 相对路径归一化、表格风险分级与删行摘要、w:sdt 行穿透及建议批注联动精确命中。"""
+    from docx_kit import docx_diff as diff_mod
+    from docx_kit.docx_comments import append_native_comments
+
+    # 1) rels 路径归一化
+    rels_xml = (
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="../word/header1.xml"/>'
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="./footer1.xml"/>'
+        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="/word/header2.xml"/>'
+        '<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="../../escape.xml"/>'
+        '</Relationships>'
+    ).encode("utf-8")
+    mapped = diff_mod._parse_rels_map({"word/_rels/document.xml.rels": rels_xml})
+    assert mapped["rId1"] == "word/header1.xml"
+    assert mapped["rId2"] == "word/footer1.xml"
+    assert mapped["rId3"] == "word/header2.xml"
+    assert "rId4" not in mapped
+
+    # 2) 多行替换 + 含修订标记 + 表格金额变动/删行 + w:sdt 表格行
+    left = tmp_path / "risk_l.docx"
+    right = tmp_path / "risk_r.docx"
+    left_body = (
+        '<w:p><w:r><w:t>第一条 甲方应于签约后</w:t></w:r>'
+        '<w:del w:id="1" w:author="A"><w:r><w:delText>5日</w:delText></w:r></w:del>'
+        '<w:ins w:id="2" w:author="A"><w:r><w:t>10日</w:t></w:r></w:ins>'
+        '<w:r><w:t>内付款</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>违约金为合同总额5%</w:t></w:r></w:p>'
+        '<w:tbl>'
+        '<w:tr><w:tc><w:p><w:r><w:t>项目</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>金额</w:t></w:r></w:p></w:tc></w:tr>'
+        '<w:sdt><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>服务费</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>100万元</w:t></w:r></w:p></w:tc></w:tr></w:sdtContent></w:sdt>'
+        '<w:tr><w:tc><w:p><w:r><w:t>违约担保金</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>20万元</w:t></w:r></w:p></w:tc></w:tr>'
+        '</w:tbl>'
+    )
+    right_body = (
+        '<w:p><w:r><w:t>第一条 甲方应于签约后30个工作日内付款</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>违约金上限调整为合同总额2%</w:t></w:r></w:p>'
+        '<w:tbl>'
+        '<w:tr><w:tc><w:p><w:r><w:t>项目</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>金额</w:t></w:r></w:p></w:tc></w:tr>'
+        '<w:sdt><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>服务费</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>180万元</w:t></w:r></w:p></w:tc></w:tr></w:sdtContent></w:sdt>'
+        '</w:tbl>'
+    )
+    _write_custom_doc(left, left_body)
+    _write_custom_doc(right, right_body)
+    res = diff_docx(left, right, tmp_path / "risk_out")
+    assert res.status == "ok"
+    assert res.summary["table_change_count"] == 1
+    assert res.summary["risk_counts"]["high"] >= 2
+
+    report = json.loads((tmp_path / "risk_out" / "diff_report.json").read_text("utf-8"))
+    t_chg = report["table_changes"][0]
+    assert t_chg["risk_level"] == "high"
+    assert t_chg["deleted_rows"] == 1
+    assert t_chg["deleted_row_previews"] and "违约担保金" in t_chg["deleted_row_previews"][0]["text"]
+    md_text = (tmp_path / "risk_out" / "diff_report.md").read_text("utf-8")
+    assert "删除行" in md_text and "违约担保金" in md_text
+
+    # 3) 建议批注动作全部单行、无修订标记，并可直接喂给 append_native_comments 精准命中
+    actions = res.summary["suggested_comment_actions"]
+    assert actions
+    for act in actions:
+        assert "\n" not in act["target_text"]
+        assert "[+" not in act["target_text"] and "[-" not in act["target_text"]
+    cmt_payload = [
+        {"target_text": act["target_text"], "text": act["comment"], "author": "审查助手"}
+        for act in actions
+    ]
+    cmt_res = append_native_comments(right, tmp_path / "linked_cmt_out", cmt_payload)
+    assert cmt_res.status == "ok"
+    assert cmt_res.summary["fallback_count"] == 0
+    assert all(c["matched"] is True for c in cmt_res.summary["comments"])
 
 
 

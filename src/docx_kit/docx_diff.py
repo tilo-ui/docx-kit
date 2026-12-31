@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import difflib
 import json
+import posixpath
+import re
 import zipfile
 from bisect import bisect_left
 from collections import Counter
@@ -51,6 +53,8 @@ _MAX_CELL_DIFFS_PER_TABLE = 20
 _MAX_SUGGESTED_COMMENT_ACTIONS = 6
 _LARGE_DIFF_PRODUCT_THRESHOLD = 4_000_000
 _PREVIEW_MAX_CHARS = 2500
+_MAX_ROW_PREVIEWS_PER_TABLE = 5
+_REVISION_MARKER_RE = re.compile(r"\[\+([^\]]*)\]|\[\-([^\]]*)\]")
 _EXTRA_DIFF_PARTS: frozenset[str] = frozenset({
     "word/document.xml",
     "word/_rels/document.xml.rels",
@@ -75,6 +79,27 @@ def _local_name(tag: Any) -> str:
     if not isinstance(tag, str):
         return ""
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _strip_revision_markers(text: str) -> str:
+    """剥离 `[+新增]` / `[-删除]` 修订展示标记，恢复纯文本以便风险判断与批注锚定。"""
+    if not text or ("[" not in text):
+        return text or ""
+    return _REVISION_MARKER_RE.sub(lambda m: m.group(1) if m.group(1) is not None else "", text)
+
+
+def _pick_comment_anchor_text(primary: str, fallback: str = "", *, max_len: int = 24) -> str:
+    """提取单行、无修订标记的批注锚定子串，避免换行或 `[+]` 导致批注匹配失败。"""
+    for raw in (primary, fallback):
+        cleaned = _strip_revision_markers(str(raw or ""))
+        for line in cleaned.splitlines():
+            candidate = line.strip()
+            if len(candidate) >= 2:
+                return candidate[:max_len].strip()
+        single = cleaned.strip()
+        if single:
+            return single[:max_len].strip()
+    return ""
 
 
 def _validate_and_read_ooxml_parts(
@@ -283,7 +308,7 @@ def _extract_table_recursive(
     has_rev = False
     grid_span_count = 0
     vmerge_count = 0
-    for r_idx, tr in enumerate(tbl_elem):
+    for r_idx, tr in enumerate(_iter_block_children(tbl_elem)):
         if not isinstance(tr.tag, str) or _local_name(tr.tag) != "tr":
             continue
         trpr = tr.find(f"{_W}trPr")
@@ -293,7 +318,7 @@ def _extract_table_recursive(
                     has_rev = True
         cells: list[str] = []
         logical_col = 0
-        for tc in tr:
+        for tc in _iter_block_children(tr):
             if not isinstance(tc.tag, str) or _local_name(tc.tag) != "tc":
                 continue
             span = 1
@@ -351,9 +376,16 @@ def _parse_rels_map(parts: dict[str, bytes]) -> dict[str, str]:
         if _local_name(rel.tag) != "Relationship":
             continue
         rid = rel.attrib.get("Id") or ""
-        target = (rel.attrib.get("Target") or "").lstrip("/")
-        if rid and target:
-            mapping[rid] = target if target.startswith("word/") else f"word/{target}"
+        raw_target = (rel.attrib.get("Target") or "").replace("\\", "/").strip()
+        if not rid or not raw_target:
+            continue
+        if raw_target.startswith("/"):
+            norm = posixpath.normpath(raw_target.lstrip("/"))
+        else:
+            norm = posixpath.normpath(posixpath.join("word", raw_target))
+        if norm.startswith(".."):
+            continue
+        mapping[rid] = norm
     return mapping
 
 
@@ -653,11 +685,16 @@ def _table_exact_key(tbl: dict[str, Any]) -> tuple[Any, ...]:
     return tuple(tuple(str(c) for c in r) for r in rows)
 
 
+def _row_preview_text(row: list[str], *, max_len: int = 80) -> str:
+    joined = " | ".join(c.strip().replace("\n", " ") for c in row if c and c.strip())
+    return joined[:max_len]
+
+
 def _diff_table_rows(
     l_rows: list[list[str]],
     r_rows: list[list[str]],
-) -> tuple[list[dict[str, Any]], int, int, int]:
-    """按行精确锚点对齐后计算单元格与增删行差异，避免中间插行导致下方全量错位。"""
+) -> tuple[list[dict[str, Any]], int, int, int, list[dict[str, Any]], list[dict[str, Any]]]:
+    """按行精确锚点对齐后计算单元格与增删行差异，并保留增删行文本摘要避免漏检关键条款。"""
     l_keys = [tuple(str(c) for c in r) for r in l_rows]
     r_keys = [tuple(str(c) for c in r) for r in r_rows]
     prefix = 0
@@ -674,6 +711,8 @@ def _diff_table_rows(
     total_cell_diffs = 0
     inserted_rows = 0
     deleted_rows = 0
+    inserted_row_previews: list[dict[str, Any]] = []
+    deleted_row_previews: list[dict[str, Any]] = []
 
     def _emit_row_pair_diff(li: int, ri: int) -> None:
         nonlocal total_cell_diffs
@@ -694,6 +733,26 @@ def _diff_table_rows(
                         "right_text": rv[:80],
                     })
 
+    def _record_deleted(start: int, end: int) -> None:
+        nonlocal deleted_rows
+        deleted_rows += end - start
+        for idx in range(start, end):
+            if len(deleted_row_previews) >= _MAX_ROW_PREVIEWS_PER_TABLE:
+                break
+            preview = _row_preview_text(l_rows[idx])
+            if preview:
+                deleted_row_previews.append({"row": idx + 1, "text": preview})
+
+    def _record_inserted(start: int, end: int) -> None:
+        nonlocal inserted_rows
+        inserted_rows += end - start
+        for idx in range(start, end):
+            if len(inserted_row_previews) >= _MAX_ROW_PREVIEWS_PER_TABLE:
+                break
+            preview = _row_preview_text(r_rows[idx])
+            if preview:
+                inserted_row_previews.append({"row": idx + 1, "text": preview})
+
     sm = difflib.SequenceMatcher(a=l_keys[prefix:l_end], b=r_keys[prefix:r_end], autojunk=True)
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
@@ -703,15 +762,22 @@ def _diff_table_rows(
             for k in range(pair_count):
                 _emit_row_pair_diff(prefix + i1 + k, prefix + j1 + k)
             if i2 - i1 > pair_count:
-                deleted_rows += (i2 - i1) - pair_count
+                _record_deleted(prefix + i1 + pair_count, prefix + i2)
             if j2 - j1 > pair_count:
-                inserted_rows += (j2 - j1) - pair_count
+                _record_inserted(prefix + j1 + pair_count, prefix + j2)
         elif tag == "delete":
-            deleted_rows += i2 - i1
+            _record_deleted(prefix + i1, prefix + i2)
         elif tag == "insert":
-            inserted_rows += j2 - j1
+            _record_inserted(prefix + j1, prefix + j2)
 
-    return cell_diffs, total_cell_diffs, inserted_rows, deleted_rows
+    return (
+        cell_diffs,
+        total_cell_diffs,
+        inserted_rows,
+        deleted_rows,
+        inserted_row_previews,
+        deleted_row_previews,
+    )
 
 
 def _align_table_group(
@@ -779,27 +845,54 @@ def _diff_tables(
         label = (lt or rt or {}).get("label") or f"表格{t_idx}"
         if lt is None:
             r_rows = (rt or {}).get("rows") or []
+            r_previews = [
+                {"row": idx + 1, "text": _row_preview_text(row)}
+                for idx, row in enumerate(r_rows[:_MAX_ROW_PREVIEWS_PER_TABLE])
+                if _row_preview_text(row)
+            ]
+            joined = " ".join(str(p["text"]) for p in r_previews)
+            lvl, reason = classify_semantic_change_risk("", joined, "insert", joined)
             table_changes.append({
                 "table_index": t_idx,
                 "label": label,
                 "summary": f"右侧新增（{len(r_rows)} 行）",
                 "cell_diffs": [],
+                "inserted_row_previews": r_previews,
+                "deleted_row_previews": [],
+                "risk_level": lvl,
+                "risk_reason": reason,
             })
             continue
         if rt is None:
             l_rows = lt.get("rows") or []
+            l_previews = [
+                {"row": idx + 1, "text": _row_preview_text(row)}
+                for idx, row in enumerate(l_rows[:_MAX_ROW_PREVIEWS_PER_TABLE])
+                if _row_preview_text(row)
+            ]
+            joined = " ".join(str(p["text"]) for p in l_previews)
+            lvl, reason = classify_semantic_change_risk(joined, "", "delete", joined)
             table_changes.append({
                 "table_index": t_idx,
                 "label": label,
                 "summary": f"左侧被移除（{len(l_rows)} 行）",
                 "cell_diffs": [],
+                "inserted_row_previews": [],
+                "deleted_row_previews": l_previews,
+                "risk_level": lvl,
+                "risk_reason": reason,
             })
             continue
         l_rows = lt.get("rows") or []
         r_rows = rt.get("rows") or []
-        cell_diffs, total_cell_diffs, inserted_rows, deleted_rows = _diff_table_rows(
-            l_rows, r_rows
-        )
+        (
+            cell_diffs,
+            total_cell_diffs,
+            inserted_rows,
+            deleted_rows,
+            inserted_row_previews,
+            deleted_row_previews,
+        ) = _diff_table_rows(l_rows, r_rows)
         sample = "；".join(
             f"R{d['row']}C{d['col']}「{d['left_text'][:20]}」→「{d['right_text'][:20]}」"
             for d in cell_diffs[:3]
@@ -822,7 +915,67 @@ def _diff_tables(
                 f"，合并结构变化(gridSpan {lt.get('grid_span_count', 0)}→{rt.get('grid_span_count', 0)}"
                 f"/vMerge {lt.get('vmerge_count', 0)}→{rt.get('vmerge_count', 0)})"
             )
-        table_changes.append({
+        tbl_risk_rank = {"low": 0, "medium": 1, "high": 2}
+        tbl_risk_level = "low"
+        tbl_risk_reason = "表格结构或一般内容调整"
+        tbl_highlight: dict[str, str] | None = None
+
+        def _consider_tbl_risk(
+            before: str, after: str, op_kind: str, target_hint: str, note: str
+        ) -> None:
+            nonlocal tbl_risk_level, tbl_risk_reason, tbl_highlight
+            b_clean = _strip_revision_markers(before)
+            a_clean = _strip_revision_markers(after)
+            lvl, reason = classify_semantic_change_risk(
+                b_clean, a_clean, op_kind, f"{b_clean} {a_clean}"
+            )
+            if tbl_risk_rank[lvl] > tbl_risk_rank[tbl_risk_level]:
+                tbl_risk_level = lvl
+                tbl_risk_reason = reason
+                tbl_highlight = {
+                    "target_text": target_hint,
+                    "comment": note,
+                }
+
+        for d in cell_diffs:
+            row_ctx = _row_preview_text(
+                r_rows[d["row"] - 1] if 0 < d["row"] <= len(r_rows) else []
+            )
+            b_clean = _strip_revision_markers(d["left_text"])
+            a_clean = _strip_revision_markers(d["right_text"])
+            lvl, reason = classify_semantic_change_risk(
+                b_clean, a_clean, "replace", f"{row_ctx} {b_clean} {a_clean}"
+            )
+            d["risk_level"] = lvl
+            d["risk_reason"] = reason
+            if tbl_risk_rank[lvl] > tbl_risk_rank[tbl_risk_level]:
+                tbl_risk_level = lvl
+                tbl_risk_reason = reason
+                tbl_highlight = {
+                    "target_text": _pick_comment_anchor_text(a_clean, b_clean),
+                    "comment": (
+                        f"【表格差异预警 · {reason}】{label} R{d['row']}C{d['col']} "
+                        f"原「{b_clean[:30]}」改为「{a_clean[:40]}」，请复核确认。"
+                    ),
+                }
+        for rp in inserted_row_previews:
+            _consider_tbl_risk(
+                "",
+                rp["text"],
+                "insert",
+                _pick_comment_anchor_text(rp["text"]),
+                f"【表格差异预警 · 关键行新增】{label} 第 {rp['row']} 行新增「{rp['text'][:40]}」，请复核确认。",
+            )
+        for rp in deleted_row_previews:
+            _consider_tbl_risk(
+                rp["text"],
+                "",
+                "delete",
+                _pick_comment_anchor_text(rp["text"]),
+                f"【表格差异预警 · 关键行删除】{label} 原第 {rp['row']} 行删除「{rp['text'][:40]}」，请复核确认。",
+            )
+
+        table_entry: dict[str, Any] = {
             "table_index": t_idx,
             "label": label,
             "summary": f"左 {len(l_rows)} 行 → 右 {len(r_rows)} 行{row_op_note}{merged_note}，变更 {total_cell_diffs} 格{suffix}",
@@ -830,7 +983,14 @@ def _diff_tables(
             "cell_diffs_truncated": total_cell_diffs > len(cell_diffs),
             "inserted_rows": inserted_rows,
             "deleted_rows": deleted_rows,
-        })
+            "inserted_row_previews": inserted_row_previews,
+            "deleted_row_previews": deleted_row_previews,
+            "risk_level": tbl_risk_level,
+            "risk_reason": tbl_risk_reason,
+        }
+        if tbl_highlight and tbl_highlight["target_text"]:
+            table_entry["highlight_action"] = tbl_highlight
+        table_changes.append(table_entry)
     return table_changes
 
 
@@ -918,28 +1078,51 @@ def _describe_section_diff(
 
 def _build_suggested_comment_actions(
     para_changes: list[dict[str, Any]],
+    table_changes: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
-    """基于高风险差异自动生成建议原生批注动作（可直接传给 append_native_comments）。"""
+    """基于高风险段落与表格差异自动生成建议原生批注动作（单行且不含修订展示标记）。"""
     actions: list[dict[str, str]] = []
     for item in para_changes:
         if item.get("risk_level") != "high":
             continue
         op = str(item.get("op") or "replace")
-        left_txt = str(item.get("left_text") or "").strip()
-        right_txt = str(item.get("right_text") or "").strip()
+        left_clean = _strip_revision_markers(str(item.get("left_text") or "")).strip()
+        right_clean = _strip_revision_markers(str(item.get("right_text") or "")).strip()
         reason = str(item.get("risk_reason") or "关键变动")
         if op == "replace":
-            target_txt = (right_txt or left_txt)[:24]
+            target_txt = _pick_comment_anchor_text(right_clean, left_clean)
             comment_txt = (
-                f"【差异预警 · {reason}】原「{left_txt[:30]}」改为「{right_txt[:40]}」，请复核确认。"
+                f"【差异预警 · {reason}】原「{left_clean.replace(chr(10), ' ')[:30]}」"
+                f"改为「{right_clean.replace(chr(10), ' ')[:40]}」，请复核确认。"
             )
         elif op == "insert":
-            target_txt = right_txt[:24]
-            comment_txt = f"【差异预警 · {reason}】新增「{right_txt[:40]}」，请复核确认。"
+            target_txt = _pick_comment_anchor_text(right_clean)
+            comment_txt = (
+                f"【差异预警 · {reason}】新增「{right_clean.replace(chr(10), ' ')[:40]}」，请复核确认。"
+            )
         else:
-            target_txt = left_txt[:24]
-            comment_txt = f"【差异预警 · {reason}】删除「{left_txt[:40]}」，请复核确认。"
+            target_txt = _pick_comment_anchor_text(left_clean)
+            comment_txt = (
+                f"【差异预警 · {reason}】删除「{left_clean.replace(chr(10), ' ')[:40]}」，请复核确认。"
+            )
         if target_txt:
+            actions.append({
+                "op": "add_comment",
+                "target_text": target_txt,
+                "comment": comment_txt,
+            })
+        if len(actions) >= _MAX_SUGGESTED_COMMENT_ACTIONS:
+            return actions
+
+    for titem in table_changes or []:
+        if titem.get("risk_level") != "high":
+            continue
+        hl = titem.get("highlight_action")
+        if not isinstance(hl, dict):
+            continue
+        target_txt = _pick_comment_anchor_text(str(hl.get("target_text") or ""))
+        comment_txt = str(hl.get("comment") or "").strip()
+        if target_txt and comment_txt:
             actions.append({
                 "op": "add_comment",
                 "target_text": target_txt,
@@ -1074,7 +1257,14 @@ def _render_markdown_report(
         lines.append("## 二、表格差异")
         for item in table_changes[:_MAX_MD_TABLE_CHANGES]:
             label = item.get("label") or f"表格 {item['table_index']}"
-            lines.append(f"- {label}：{md_inline_safe(item['summary'])}")
+            lvl_tag = {"high": "高风险", "medium": "中风险", "low": "一般"}.get(
+                str(item.get("risk_level") or "low"), "一般"
+            )
+            lines.append(f"- **[{lvl_tag}]** {label}：{md_inline_safe(item['summary'])}")
+            for rp in (item.get("deleted_row_previews") or [])[:3]:
+                lines.append(f"  - 删除行 R{rp['row']}：{md_inline_safe(rp['text'])}")
+            for rp in (item.get("inserted_row_previews") or [])[:3]:
+                lines.append(f"  - 新增行 R{rp['row']}：{md_inline_safe(rp['text'])}")
         if len(table_changes) > _MAX_MD_TABLE_CHANGES:
             lines.append(
                 f"\n> 已截断：仅展示前 {_MAX_MD_TABLE_CHANGES}/{len(table_changes)} 项表格差异，完整明细见 diff_report.json。"
@@ -1213,25 +1403,26 @@ def diff_docx(
         left_snap["paragraphs"], right_snap["paragraphs"]
     )
     for item in para_changes:
+        left_clean = _strip_revision_markers(str(item.get("left_text") or ""))
+        right_clean = _strip_revision_markers(str(item.get("right_text") or ""))
         lvl, reason = classify_semantic_change_risk(
-            item.get("left_text", ""),
-            item.get("right_text", ""),
+            left_clean,
+            right_clean,
             item.get("op", "replace"),
-            f"{item.get('left_text', '')} {item.get('right_text', '')}",
+            f"{left_clean} {right_clean}",
         )
         item["risk_level"] = lvl
         item["risk_reason"] = reason
         if item.get("op") == "replace":
-            snippet = _extract_inline_diff_snippet(
-                str(item.get("left_text") or ""),
-                str(item.get("right_text") or ""),
-            )
+            snippet = _extract_inline_diff_snippet(left_clean, right_clean)
             if snippet:
                 item["inline_snippet"] = snippet
-    risk_counts = count_risk_levels(para_changes)
-    suggested_comment_actions = _build_suggested_comment_actions(para_changes)
     has_slice_truncation = any(bool(c.get("truncated")) for c in para_changes)
     table_changes = _diff_tables(left_snap["tables"], right_snap["tables"])
+    risk_counts = count_risk_levels([*para_changes, *table_changes])
+    suggested_comment_actions = _build_suggested_comment_actions(
+        para_changes, table_changes
+    )
     footnote_changes = _diff_notes_map(left_snap["footnotes"], right_snap["footnotes"])
     endnote_changes = _diff_notes_map(left_snap["endnotes"], right_snap["endnotes"])
     comment_changes = _diff_notes_map(left_snap["comments"], right_snap["comments"])

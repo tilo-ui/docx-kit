@@ -216,12 +216,18 @@ def extract_semantic_changes(
                     after_text = ins_tok["text"].strip()
                     if before_text or after_text:
                         change_seq += 1
+                        if before_text and after_text:
+                            ctype = "replace"
+                        elif after_text:
+                            ctype = "insert"
+                        else:
+                            ctype = "delete"
                         lvl, reason = classify_semantic_change_risk(
-                            before_text, after_text, "replace", context
+                            before_text, after_text, ctype, context
                         )
                         changes.append({
                             "change_id": f"chg_{change_seq}",
-                            "change_type": "replace",
+                            "change_type": ctype,
                             "before_text": before_text,
                             "after_text": after_text,
                             "revision_ids": [
