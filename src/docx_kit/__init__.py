@@ -23,6 +23,7 @@ from .doc_normalizer import (
     normalize_document_markdown,
 )
 from .docx_builder import DocxBuilder
+from .docx_comments import append_native_comments
 from .docx_header_footer import (
     setup_footer,
     setup_footer_with_watermark,
@@ -142,4 +143,5 @@ __all__ = [
     "setup_header",
     "setup_judicial_footer",
     "setup_judicial_header",
+    "append_native_comments",
 ]

@@ -2,23 +2,41 @@
 
 职责：
   1. 解析 `w:ins`/`w:del`/`w:moveFrom`/`w:moveTo`/范围标记、格式与表格修订
-     （`w:rPrChange`/`w:pPrChange`/`w:sectPrChange`/`w:tblPrChange`/`w:trPrChange`/`w:tcPrChange`/`w:numberingChange`、`w:cellIns`/`w:cellDel`）
+     （`w:rPrChange`/`w:pPrChange`/`w:sectPrChange`/`w:tblPrChange`/`w:trPrChange`/`w:tcPrChange`/`w:tblGridChange`/`w:numberingChange`、`w:cellIns`/`w:cellDel`/`w:cellMerge`）
      及 `word/comments.xml`（含 `commentsExtended.xml` 回复线程）；
-  2. Fail-Closed：扫描 `word/*.xml` 中任何未知 `*Change` 或未知修订元素，命中即产出
-     `blocking/REVISION_KIND_UNSUPPORTED`（`status="blocked"`），绝不宣称「已全部接受」；
+  2. Fail-Closed：单遍流式 ZIP 安全校验并缓存 XML 部件，扫描 `word/*.xml` 中任何未知 `*Change` 或扩展命名空间修订元素，
+     命中即产出 `blocking/REVISION_KIND_UNSUPPORTED`，`comments*.xml` 解析失败阻断为 `CORE_XML_SYNTAX_ERROR`；
   3. 受控定稿：支持 `accept_all` / `reject_all` / `by_author` / `by_revision_id` 与显式 `action`（`accept`/`reject`）；
-     仅清理匹配修订 `w:id` 的范围标记，拒绝格式修订时恢复 `*PrChange` 内保存的旧属性节点；
-     前置流式 ZIP 炸弹与 XML 实体防护。
+     两阶段移除祖先 `<w:tr>`/`<w:tc>` 与还原 `*PrChange` 旧属性，避免跳过紧邻行/单元格或同级属性修订；
+     全量策略写出前复检零残留，原件只读不变。
 """
 
 from __future__ import annotations
 
+import os
+import tempfile
 import zipfile
 from pathlib import Path
 from typing import Any, Literal, Sequence
 
 from lxml import etree
 
+from . import __version__
+from ._word_ops_common import (
+    build_source_digests,
+    check_ooxml_container_format,
+    make_blocked_result,
+    parse_xml_safe,
+    read_zip_member_bounded,
+    validate_input_file,
+)
+from ._word_semantics import count_risk_levels, extract_semantic_changes
+from .docx_template_norm import (
+    MAX_SINGLE_XML_BYTES,
+    MAX_ZIP_ENTRIES,
+    MAX_ZIP_UNCOMPRESSED_BYTES,
+    compute_file_sha256,
+)
 from .word_ops_types import (
     RevisionResolveStrategy,
     WordArtifactMeta,
@@ -26,20 +44,31 @@ from .word_ops_types import (
     WordJobResult,
 )
 
-from . import __version__
-from ._word_ops_common import (
-    build_source_digests,
-    make_blocked_result,
-    parse_xml_safe,
-    validate_input_file,
-    validate_zip_safety,
-)
-from .docx_template_norm import compute_file_sha256
-
 _W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _W = f"{{{_W_NS}}}"
 _W15_NS = "http://schemas.microsoft.com/office/word/2012/wordml"
 _W15 = f"{{{_W15_NS}}}"
+
+_EXTENDED_REVISION_NAMESPACES: frozenset[str] = frozenset({
+    "http://schemas.microsoft.com/office/word/2010/wordml",
+    _W15_NS,
+    "http://schemas.microsoft.com/office/word/2015/wordml/symex",
+    "http://schemas.microsoft.com/office/word/2016/wordml/cid",
+    "http://schemas.microsoft.com/office/word/2018/wordml/cex",
+    "http://schemas.microsoft.com/office/word/2018/wordml",
+    "http://schemas.microsoft.com/office/word/2020/wordml",
+    "http://schemas.microsoft.com/office/word/2023/wordml/word16du",
+})
+
+_SKIP_REVISION_XML_PARTS: frozenset[str] = frozenset({
+    "word/styles.xml",
+    "word/fontTable.xml",
+    "word/settings.xml",
+    "word/theme/theme1.xml",
+})
+
+_MAX_REVISIONS_RETURNED = 500
+_MAX_COMMENTS_RETURNED = 200
 
 KNOWN_REVISION_TAGS: frozenset[str] = frozenset({
     "ins",
@@ -63,6 +92,25 @@ KNOWN_REVISION_TAGS: frozenset[str] = frozenset({
     "cellMerge",
 })
 _CHANGE_ELEMENT_SUFFIX = "Change"
+_UNKNOWN_REVISION_PREFIXES = (
+    "customXmlInsRange",
+    "customXmlDelRange",
+    "customXmlMove",
+    "insRange",
+    "delRange",
+    "moveFromRange",
+    "moveToRange",
+)
+_EXTENDED_UNKNOWN_TOKENS = (
+    "Change",
+    "InsRange",
+    "DelRange",
+    "MoveFrom",
+    "MoveTo",
+    "CellIns",
+    "CellDel",
+    "CellMerge",
+)
 _RANGE_TAGS = frozenset({
     "moveFromRangeStart",
     "moveFromRangeEnd",
@@ -87,6 +135,13 @@ def _local_name(tag: Any) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
 
+def _namespace_of(tag: Any) -> str:
+    if not isinstance(tag, str) or not tag.startswith("{"):
+        return ""
+    end = tag.find("}")
+    return tag[1:end] if end > 1 else ""
+
+
 def _collect_text(elem: Any) -> str:
     parts: list[str] = []
     for node in elem.iter():
@@ -100,28 +155,132 @@ def _attr(elem: Any, name: str) -> str:
     return elem.attrib.get(f"{_W}{name}") or elem.attrib.get(name) or ""
 
 
-def _parse_comments(zf: zipfile.ZipFile) -> list[dict[str, Any]]:
-    names = set(zf.namelist())
-    if "word/comments.xml" not in names:
+def _is_heading_paragraph(p_elem: Any) -> bool:
+    ppr = p_elem.find(f"{_W}pPr")
+    if ppr is None:
+        return False
+    pstyle = ppr.find(f"{_W}pStyle")
+    if pstyle is not None:
+        val = (pstyle.attrib.get(f"{_W}val") or "").lower()
+        if val.startswith("heading") or val.startswith("标题") or val in ("title", "subtitle"):
+            return True
+    outline = ppr.find(f"{_W}outlineLvl")
+    return outline is not None
+
+
+def _is_revision_xml_part(name: str) -> bool:
+    return (
+        name.startswith("word/")
+        and name.endswith(".xml")
+        and name not in _SKIP_REVISION_XML_PARTS
+    )
+
+
+def _validate_and_cache_zip_parts(
+    path: Path,
+    *,
+    job_id: str,
+    op: str,
+    executor: str,
+    source_hashes: dict[str, str],
+) -> tuple[dict[str, bytes], list[tuple[zipfile.ZipInfo, bytes | None]], WordJobResult | None]:
+    """单遍打开 ZIP 完成安全限长校验，并缓存 `word/*.xml` 字节供后续扫描与写副本复用。"""
+    xml_cache: dict[str, bytes] = {}
+    member_entries: list[tuple[zipfile.ZipInfo, bytes | None]] = []
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_ZIP_ENTRIES:
+                return {}, [], make_blocked_result(
+                    job_id=job_id,
+                    op=op,
+                    executor=executor,
+                    source_hashes=source_hashes,
+                    error_code="ZIP_ENTRY_LIMIT",
+                    error_message=f"压缩包条目数超出 {MAX_ZIP_ENTRIES} 安全上限",
+                )
+            total_actual = 0
+            for info in infos:
+                if info.is_dir():
+                    member_entries.append((info, None))
+                    continue
+                if info.compress_size > 0 and info.file_size / info.compress_size > 100:
+                    return {}, [], make_blocked_result(
+                        job_id=job_id,
+                        op=op,
+                        executor=executor,
+                        source_hashes=source_hashes,
+                        error_code="ZIP_BOMB_SUSPECTED",
+                        error_message=f"检测到异常高压缩比条目: {info.filename}",
+                    )
+                is_xml = info.filename.lower().endswith(".xml")
+                member_limit = MAX_SINGLE_XML_BYTES if is_xml else MAX_ZIP_UNCOMPRESSED_BYTES
+                remaining = MAX_ZIP_UNCOMPRESSED_BYTES - total_actual
+                cap = min(member_limit, remaining)
+                if cap < 0:
+                    return {}, [], make_blocked_result(
+                        job_id=job_id,
+                        op=op,
+                        executor=executor,
+                        source_hashes=source_hashes,
+                        error_code="ZIP_UNCOMPRESSED_LIMIT",
+                        error_message="压缩包实际解压总量超过 300 MiB 安全上限",
+                    )
+                try:
+                    data = read_zip_member_bounded(zf, info, max_bytes=cap)
+                except ValueError as exc:
+                    code = "XML_PART_TOO_LARGE" if is_xml else "ZIP_UNCOMPRESSED_LIMIT"
+                    return {}, [], make_blocked_result(
+                        job_id=job_id,
+                        op=op,
+                        executor=executor,
+                        source_hashes=source_hashes,
+                        error_code=code,
+                        error_message=str(exc),
+                    )
+                total_actual += len(data)
+                if _is_revision_xml_part(info.filename):
+                    xml_cache[info.filename] = data
+                member_entries.append((info, data if _is_revision_xml_part(info.filename) else None))
+    except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as exc:
+        return {}, [], make_blocked_result(
+            job_id=job_id,
+            op=op,
+            executor=executor,
+            source_hashes=source_hashes,
+            error_code="ZIP_CORRUPT",
+            error_message=f"文件不是有效的 OOXML/ZIP 容器: {exc}",
+        )
+    return xml_cache, member_entries, None
+
+
+def _parse_comments(
+    xml_cache: dict[str, bytes],
+    corrupt_parts: list[dict[str, str]],
+) -> list[dict[str, Any]]:
+    """解析 `word/comments.xml` 与 `word/commentsExtended.xml`；任一部件损坏均写入 `corrupt_parts` 阻断。"""
+    if "word/comments.xml" not in xml_cache:
         return []
     parent_map: dict[str, str] = {}
-    if "word/commentsExtended.xml" in names:
+    if "word/commentsExtended.xml" in xml_cache:
         try:
-            ext_root = parse_xml_safe(zf.read("word/commentsExtended.xml"))
+            ext_root = parse_xml_safe(xml_cache["word/commentsExtended.xml"])
             for node in ext_root.iter():
                 if _local_name(node.tag) == "commentEx":
                     para_id = node.attrib.get(f"{_W15}paraId") or ""
                     parent_para_id = node.attrib.get(f"{_W15}paraIdParent") or ""
                     if para_id and parent_para_id:
                         parent_map[para_id] = parent_para_id
-        except ValueError:
-            pass
+        except ValueError as exc:
+            corrupt_parts.append({"part": "word/commentsExtended.xml", "error": str(exc)})
 
     comments: list[dict[str, Any]] = []
     try:
-        root = parse_xml_safe(zf.read("word/comments.xml"))
-    except ValueError:
+        root = parse_xml_safe(xml_cache["word/comments.xml"])
+    except ValueError as exc:
+        corrupt_parts.append({"part": "word/comments.xml", "error": str(exc)})
         return comments
+
     for node in root.iter():
         if _local_name(node.tag) != "comment":
             continue
@@ -144,71 +303,128 @@ def _parse_comments(zf: zipfile.ZipFile) -> list[dict[str, Any]]:
     return comments
 
 
-def _scan_revisions_and_unknown(
-    zf: zipfile.ZipFile,
-) -> tuple[list[dict[str, Any]], list[dict[str, str]], list[dict[str, str]]]:
+def _is_unsupported_revision_element(tag: str, lname: str) -> bool:
+    if lname in KNOWN_REVISION_TAGS:
+        return False
+    ns = _namespace_of(tag)
+    if ns == _W_NS:
+        return lname.endswith(_CHANGE_ELEMENT_SUFFIX) or lname.startswith(
+            _UNKNOWN_REVISION_PREFIXES
+        )
+    if ns in _EXTENDED_REVISION_NAMESPACES:
+        return any(tok in lname for tok in _EXTENDED_UNKNOWN_TOKENS)
+    return False
+
+
+def _scan_part_revisions(
+    name: str,
+    raw_xml: bytes,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]], dict[str, str] | None]:
+    try:
+        root = parse_xml_safe(raw_xml)
+    except ValueError as exc:
+        return [], [], {"part": name, "error": str(exc)}
+
     revisions: list[dict[str, Any]] = []
     unsupported: list[dict[str, str]] = []
-    corrupt_parts: list[dict[str, str]] = []
-    xml_files = [
-        n
-        for n in sorted(zf.namelist())
-        if n.startswith("word/")
-        and n.endswith(".xml")
-        and n
-        not in (
-            "word/styles.xml",
-            "word/fontTable.xml",
-            "word/settings.xml",
-            "word/theme/theme1.xml",
-        )
-    ]
-    for name in xml_files:
-        try:
-            root = parse_xml_safe(zf.read(name))
-        except ValueError as exc:
-            corrupt_parts.append({"part": name, "error": str(exc)})
-            continue
-        p_idx = 0
-        for elem in root.iter():
-            if not isinstance(elem.tag, str):
-                continue
-            lname = _local_tag_rev(elem.tag)
-            if lname == "p":
-                p_idx += 1
-            if lname in KNOWN_REVISION_TAGS:
-                if lname in _RANGE_TAGS:
-                    continue
-                revisions.append({
+    state = {"p_idx": 0, "tbl_idx": 0, "section": ""}
+
+    def _visit(elem: Any, tbl_ctx: tuple[int, int, int] | None) -> None:
+        if not isinstance(elem.tag, str):
+            return
+        lname = _local_name(elem.tag)
+        next_ctx = tbl_ctx
+
+        if lname == "tbl":
+            state["tbl_idx"] += 1
+            next_ctx = (state["tbl_idx"], 0, 0)
+        elif lname == "tr" and tbl_ctx is not None:
+            next_ctx = (tbl_ctx[0], tbl_ctx[1] + 1, 0)
+        elif lname == "tc" and tbl_ctx is not None:
+            next_ctx = (tbl_ctx[0], tbl_ctx[1], tbl_ctx[2] + 1)
+        elif lname == "p":
+            state["p_idx"] += 1
+            if _is_heading_paragraph(elem):
+                heading = _collect_text(elem).strip()[:60]
+                if heading:
+                    state["section"] = heading
+
+        if next_ctx is not None and next_ctx[1] > 0:
+            col_part = f"c[{next_ctx[2]}]" if next_ctx[2] > 0 else ""
+            loc = f"{name}#tbl[{next_ctx[0]}]r[{next_ctx[1]}]{col_part}"
+        else:
+            loc = f"{name}#p[{state['p_idx']}]"
+
+        if lname in KNOWN_REVISION_TAGS:
+            if lname not in _RANGE_TAGS:
+                item: dict[str, Any] = {
                     "revision_id": _attr(elem, "id"),
                     "kind": lname,
                     "author": _attr(elem, "author") or "未知作者",
                     "date": _attr(elem, "date") or "",
-                    "location": f"{name}#p[{p_idx}]",
+                    "location": loc,
                     "text_preview": _collect_text(elem).strip()[:120],
-                })
-            elif (
-                elem.tag.startswith(f"{{{_W_NS}}}")
-                and (
-                    lname.endswith(_CHANGE_ELEMENT_SUFFIX)
-                    or lname.startswith((
-                        "customXmlInsRange",
-                        "customXmlDelRange",
-                        "customXmlMove",
-                    ))
-                )
-                and lname not in KNOWN_REVISION_TAGS
-            ):
-                unsupported.append({
-                    "part": name,
-                    "tag": lname,
-                    "location": f"{name}#p[{p_idx}]",
-                })
+                }
+                if state["section"]:
+                    item["section_title"] = state["section"]
+                revisions.append(item)
+        elif _is_unsupported_revision_element(elem.tag, lname):
+            unsupported.append({"part": name, "tag": lname, "location": loc})
+
+        for child in elem:
+            _visit(child, next_ctx)
+
+    _visit(root, None)
+    return revisions, unsupported, None
+
+
+def _scan_revisions_and_unknown(
+    xml_cache: dict[str, bytes],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]], list[dict[str, str]]]:
+    revisions: list[dict[str, Any]] = []
+    unsupported: list[dict[str, str]] = []
+    corrupt_parts: list[dict[str, str]] = []
+    for name in sorted(xml_cache.keys()):
+        part_revs, part_unsup, part_err = _scan_part_revisions(name, xml_cache[name])
+        if part_err is not None:
+            corrupt_parts.append(part_err)
+            continue
+        revisions.extend(part_revs)
+        unsupported.extend(part_unsup)
     return revisions, unsupported, corrupt_parts
 
 
-def _local_tag_rev(tag: str) -> str:
-    return _local_name(tag)
+def _build_inspect_summary(
+    revisions: list[dict[str, Any]],
+    comments: list[dict[str, Any]],
+    by_author: dict[str, int],
+    by_kind: dict[str, int],
+    *,
+    semantic_changes: list[dict[str, Any]] | None = None,
+    unsupported_count: int = 0,
+    corrupt_part_count: int = 0,
+) -> dict[str, Any]:
+    sem_list = semantic_changes if semantic_changes is not None else []
+    summary: dict[str, Any] = {
+        "revision_count": len(revisions),
+        "revisions_total": len(revisions),
+        "revisions_truncated": len(revisions) > _MAX_REVISIONS_RETURNED,
+        "comment_count": len(comments),
+        "comments_total": len(comments),
+        "comments_truncated": len(comments) > _MAX_COMMENTS_RETURNED,
+        "by_author": by_author,
+        "by_kind": by_kind,
+        "revisions": revisions[:_MAX_REVISIONS_RETURNED],
+        "comments": comments[:_MAX_COMMENTS_RETURNED],
+        "semantic_change_count": len(sem_list),
+        "semantic_changes_truncated": len(sem_list) > _MAX_REVISIONS_RETURNED,
+        "semantic_changes": sem_list[:_MAX_REVISIONS_RETURNED],
+        "risk_counts": count_risk_levels(sem_list),
+        "unsupported_count": unsupported_count,
+    }
+    if corrupt_part_count:
+        summary["corrupt_part_count"] = corrupt_part_count
+    return summary
 
 
 def inspect_revisions(
@@ -217,7 +433,7 @@ def inspect_revisions(
     job_id: str = "revisions-inspect",
     executor: str = "cloud_sandbox",
 ) -> WordJobResult:
-    """只读提取 `.docx` 原生修订与批注，遇未知修订元素按 Fail-Closed 阻断。"""
+    """只读提取 `.docx` 原生修订与批注，遇未知修订元素或损坏部件按 Fail-Closed 阻断。"""
     path = Path(docx_path)
     src_sha, err = validate_input_file(
         path, job_id=job_id, op="revisions_inspect", executor=executor
@@ -225,7 +441,17 @@ def inspect_revisions(
     if err is not None:
         return err
     source_hashes, source_digests = build_source_digests([src_sha])
-    zip_err = validate_zip_safety(
+    magic_err = check_ooxml_container_format(
+        path,
+        job_id=job_id,
+        op="revisions_inspect",
+        executor=executor,
+        source_hashes=source_hashes,
+        source_digests=source_digests,
+    )
+    if magic_err is not None:
+        return magic_err
+    xml_cache, _, zip_err = _validate_and_cache_zip_parts(
         path,
         job_id=job_id,
         op="revisions_inspect",
@@ -235,9 +461,26 @@ def inspect_revisions(
     if zip_err is not None:
         return zip_err
 
-    with zipfile.ZipFile(path, "r") as zf:
-        revisions, unsupported, corrupt_parts = _scan_revisions_and_unknown(zf)
-        comments = _parse_comments(zf)
+    return _inspect_from_cache(
+        xml_cache=xml_cache,
+        job_id=job_id,
+        executor=executor,
+        source_hashes=source_hashes,
+        source_digests=source_digests,
+    )
+
+
+def _inspect_from_cache(
+    *,
+    xml_cache: dict[str, bytes],
+    job_id: str,
+    executor: str,
+    source_hashes: dict[str, str],
+    source_digests: list[Any],
+) -> WordJobResult:
+    revisions, unsupported, corrupt_parts = _scan_revisions_and_unknown(xml_cache)
+    comments = _parse_comments(xml_cache, corrupt_parts)
+    semantic_changes = extract_semantic_changes(xml_cache) if not corrupt_parts else []
 
     by_author: dict[str, int] = {}
     by_kind: dict[str, int] = {}
@@ -266,6 +509,15 @@ def inspect_revisions(
         )
         for bad in unsupported
     ]
+    summary = _build_inspect_summary(
+        revisions,
+        comments,
+        by_author,
+        by_kind,
+        semantic_changes=semantic_changes,
+        unsupported_count=len(unsupported),
+        corrupt_part_count=len(corrupt_parts),
+    )
     if corrupt_parts:
         return make_blocked_result(
             job_id=job_id,
@@ -274,15 +526,7 @@ def inspect_revisions(
             source_hashes=source_hashes,
             source_digests=source_digests,
             findings=findings,
-            summary={
-                "revision_count": len(revisions),
-                "comment_count": len(comments),
-                "by_author": by_author,
-                "by_kind": by_kind,
-                "revisions": revisions[:500],
-                "comments": comments[:200],
-                "corrupt_part_count": len(corrupt_parts),
-            },
+            summary=summary,
             error_code="CORE_XML_SYNTAX_ERROR",
             error_message="文档存在损坏 XML 部件，已停止解析以防静默遗漏修订",
         )
@@ -294,15 +538,7 @@ def inspect_revisions(
             source_hashes=source_hashes,
             source_digests=source_digests,
             findings=findings,
-            summary={
-                "revision_count": len(revisions),
-                "comment_count": len(comments),
-                "by_author": by_author,
-                "by_kind": by_kind,
-                "revisions": revisions[:500],
-                "comments": comments[:200],
-                "unsupported_count": len(unsupported),
-            },
+            summary=summary,
             error_code="REVISION_KIND_UNSUPPORTED",
             error_message="存在不支持的修订元素，无法完整解析",
         )
@@ -317,15 +553,7 @@ def inspect_revisions(
         source_hashes=source_hashes,
         source_digests=source_digests,
         findings=findings,
-        summary={
-            "revision_count": len(revisions),
-            "comment_count": len(comments),
-            "by_author": by_author,
-            "by_kind": by_kind,
-            "revisions": revisions[:500],
-            "comments": comments[:200],
-            "unsupported_count": 0,
-        },
+        summary=summary,
         tool_version=__version__,
     )
 
@@ -345,19 +573,62 @@ def _should_apply(
     return False
 
 
+def _is_paragraph_mark_rpr(elem: Any) -> bool:
+    """判断元素是否为段落标记的运行属性 `w:pPr/w:rPr`（其下的 ins/del 修订作用于段落标记本身）。
+
+    Args:
+        elem: 修订元素的直接父节点。
+
+    Returns:
+        bool: 父节点为 `w:rPr` 且其父为 `w:pPr` 时为 True。
+    """
+    if not isinstance(getattr(elem, "tag", None), str) or _local_name(elem.tag) != "rPr":
+        return False
+    owner = elem.getparent()
+    return (
+        owner is not None
+        and isinstance(owner.tag, str)
+        and _local_name(owner.tag) == "pPr"
+    )
+
+
+def _find_ancestor_tag(elem: Any, tag_local: str) -> Any:
+    cur = elem
+    while cur is not None:
+        if isinstance(cur.tag, str) and _local_name(cur.tag) == tag_local:
+            return cur
+        cur = cur.getparent()
+    return None
+
+
 def _restore_old_props(change_elem: Any, prop_parent: Any) -> None:
     """拒绝格式修订：用 `*PrChange/w:*Pr` 中保存的旧属性节点替换现行属性。"""
     expected_tag = f"{_W}{_PROP_CHANGE_MAP[_local_name(change_elem.tag)]}"
     old_props = change_elem.find(expected_tag)
     grandparent = prop_parent.getparent()
     if old_props is None or grandparent is None:
-        prop_parent.remove(change_elem)
+        if change_elem.getparent() is prop_parent:
+            prop_parent.remove(change_elem)
         return
-    # 复制旧属性节点替换现行 prop_parent（保持原有属性顺序位置）
     idx = list(grandparent).index(prop_parent)
     old_copy = etree.fromstring(etree.tostring(old_props))
     grandparent.remove(prop_parent)
     grandparent.insert(idx, old_copy)
+
+
+def _prune_empty_tables(tables_to_check: list[Any]) -> None:
+    seen: set[int] = set()
+    for tbl in tables_to_check:
+        if id(tbl) in seen:
+            continue
+        seen.add(id(tbl))
+        if tbl.getparent() is None:
+            continue
+        has_row = any(
+            isinstance(c.tag, str) and _local_name(c.tag) == "tr" for c in tbl
+        )
+        if not has_row:
+            tbl.getparent().remove(tbl)
 
 
 def _transform_xml_revisions(
@@ -368,10 +639,12 @@ def _transform_xml_revisions(
     authors: set[str],
     revision_ids: set[str],
 ) -> tuple[bytes, int]:
-    """在 XML 树上接受或拒绝匹配的修订节点；范围标记仅清理匹配 `w:id` 的成对标记。"""
+    """在 XML 树上接受或拒绝匹配的修订节点；祖先 `tr`/`tc` 删除与属性还原采用两阶段防跳过。"""
     root = parse_xml_safe(xml_bytes)
     changed = 0
     matched_ids: set[str] = set()
+    ancestors_to_remove: list[Any] = []
+    prop_restores: list[tuple[Any, Any]] = []
 
     def _walk(parent: Any) -> None:
         nonlocal changed
@@ -390,20 +663,18 @@ def _transform_xml_revisions(
                     rev_id = _attr(child, "id")
                     if rev_id:
                         matched_ids.add(rev_id)
-                    # 段落标记插入 <w:pPr><w:rPr><w:ins/>（含 moveTo）：reject 需与下一段合并，未实现前交人工定稿；
-                    # accept 仅移除插入标记保留段落，语义正确可直接放行。
                     if not accept_mode and _is_paragraph_mark_rpr(parent):
                         raise ValueError(
                             "REVISION_KIND_UNSUPPORTED: 暂不支持自动拒绝段落标记插入（需合并段落），请在 Word/WPS 中定稿"
                         )
-                    # 表格行属性级插入标记 <w:trPr><w:ins/></w:trPr>：reject 必须移除整行 <w:tr>
                     if _local_name(parent.tag) == "trPr" and lname == "ins":
                         if not accept_mode:
                             tr = _find_ancestor_tag(parent, "tr")
-                            if tr is not None and tr.getparent() is not None:
-                                tr.getparent().remove(tr)
+                            if tr is not None:
+                                ancestors_to_remove.append(tr)
                                 changed += 1
-                                return
+                                idx += 1
+                                continue
                         parent.remove(child)
                         changed += 1
                         continue
@@ -421,20 +692,18 @@ def _transform_xml_revisions(
                     rev_id = _attr(child, "id")
                     if rev_id:
                         matched_ids.add(rev_id)
-                    # 段落标记删除 <w:pPr><w:rPr><w:del/>：accept 需跨段落合并，未实现前 Fail-Closed 交人工定稿；
-                    # reject 仅移除删除标记保留原段落，语义正确可直接放行。
                     if accept_mode and _is_paragraph_mark_rpr(parent):
                         raise ValueError(
                             "REVISION_KIND_UNSUPPORTED: 暂不支持自动接受段落标记删除（需合并段落），请在 Word/WPS 中定稿"
                         )
-                    # 表格行属性级删除标记 <w:trPr><w:del/></w:trPr>：accept 必须移除整行 <w:tr>
                     if _local_name(parent.tag) == "trPr" and lname == "del":
                         if accept_mode:
                             tr = _find_ancestor_tag(parent, "tr")
-                            if tr is not None and tr.getparent() is not None:
-                                tr.getparent().remove(tr)
+                            if tr is not None:
+                                ancestors_to_remove.append(tr)
                                 changed += 1
-                                return
+                                idx += 1
+                                continue
                         parent.remove(child)
                         changed += 1
                         continue
@@ -461,12 +730,11 @@ def _transform_xml_revisions(
                         matched_ids.add(rev_id)
                     if accept_mode:
                         parent.remove(child)
-                    else:
-                        _restore_old_props(child, parent)
-                        # parent 可能已被替换，直接中止当前父节点剩余扫描
                         changed += 1
-                        return
+                        continue
+                    prop_restores.append((child, parent))
                     changed += 1
+                    idx += 1
                     continue
             elif lname in _OTHER_PROP_CHANGES:
                 if _should_apply(child, strategy, authors, revision_ids):
@@ -475,17 +743,19 @@ def _transform_xml_revisions(
                         matched_ids.add(rev_id)
                     if lname == "cellIns" and not accept_mode:
                         tc = _find_ancestor_tag(parent, "tc")
-                        if tc is not None and tc.getparent() is not None:
-                            tc.getparent().remove(tc)
+                        if tc is not None:
+                            ancestors_to_remove.append(tc)
                             changed += 1
-                            return
+                            idx += 1
+                            continue
                         parent.remove(child)
                     elif lname == "cellDel" and accept_mode:
                         tc = _find_ancestor_tag(parent, "tc")
-                        if tc is not None and tc.getparent() is not None:
-                            tc.getparent().remove(tc)
+                        if tc is not None:
+                            ancestors_to_remove.append(tc)
                             changed += 1
-                            return
+                            idx += 1
+                            continue
                         parent.remove(child)
                     elif lname == "numberingChange" and not accept_mode:
                         raise ValueError(
@@ -503,6 +773,32 @@ def _transform_xml_revisions(
             idx += 1
 
     _walk(root)
+
+    # 阶段 2a：统一执行属性节点还原（避免提前 return 跳过同级其他修订）
+    restored_parents: set[int] = set()
+    for change_elem, prop_parent in prop_restores:
+        if id(prop_parent) in restored_parents or prop_parent.getparent() is None:
+            if change_elem.getparent() is prop_parent:
+                prop_parent.remove(change_elem)
+            continue
+        restored_parents.add(id(prop_parent))
+        _restore_old_props(change_elem, prop_parent)
+
+    # 阶段 2b：统一摘除标记删除的整行 tr / 单元格 tc，并清理空表格
+    affected_tables: list[Any] = []
+    removed_ids: set[int] = set()
+    for node in ancestors_to_remove:
+        if id(node) in removed_ids:
+            continue
+        removed_ids.add(id(node))
+        parent = node.getparent()
+        if parent is None:
+            continue
+        if _local_name(node.tag) == "tr" and _local_name(parent.tag) == "tbl":
+            affected_tables.append(parent)
+        parent.remove(node)
+    if affected_tables:
+        _prune_empty_tables(affected_tables)
 
     # 仅清理属于本次被处理修订集合的 move*RangeStart/End，绝不误删其他作者未选中的标记
     if strategy in ("accept_all", "reject_all") or matched_ids:
@@ -522,35 +818,9 @@ def _transform_xml_revisions(
     return etree.tostring(root, encoding="utf-8", xml_declaration=True), changed
 
 
-def _is_paragraph_mark_rpr(elem: Any) -> bool:
-    """判断元素是否为段落标记的运行属性 `w:pPr/w:rPr`（其下的 ins/del 修订作用于段落标记本身）。
-
-    Args:
-        elem: 修订元素的直接父节点。
-
-    Returns:
-        bool: 父节点为 `w:rPr` 且其父为 `w:pPr` 时为 True。
-    """
-    if (
-        not isinstance(getattr(elem, "tag", None), str)
-        or _local_name(elem.tag) != "rPr"
-    ):
-        return False
-    owner = elem.getparent()
-    return (
-        owner is not None
-        and isinstance(owner.tag, str)
-        and _local_name(owner.tag) == "pPr"
-    )
-
-
-def _find_ancestor_tag(elem: Any, tag_local: str) -> Any:
-    cur = elem
-    while cur is not None:
-        if isinstance(cur.tag, str) and _local_name(cur.tag) == tag_local:
-            return cur
-        cur = cur.getparent()
-    return None
+def _verify_zero_remaining_revisions(output_xml_cache: dict[str, bytes]) -> list[dict[str, Any]]:
+    revs, unsup, _ = _scan_revisions_and_unknown(output_xml_cache)
+    return [*revs, *unsup]
 
 
 def resolve_revisions(
@@ -564,20 +834,51 @@ def resolve_revisions(
     job_id: str = "revisions-resolve",
     executor: str = "cloud_sandbox",
 ) -> WordJobResult:
-    """在隔离副本上受控接受/拒绝修订，原件保持只读不变；遇未知修订元素 Fail-Closed。"""
-    inspect_res = inspect_revisions(docx_path, job_id=job_id, executor=executor)
+    """在隔离副本上受控接受/拒绝修订，原件保持只读不变；单遍校验复用 XML 并对全量策略复检零残留。"""
+    src = Path(docx_path)
+    src_sha, err = validate_input_file(
+        src, job_id=job_id, op="revisions_resolve", executor=executor
+    )
+    if err is not None:
+        return err
+    source_hashes, source_digests = build_source_digests([src_sha])
+    magic_err = check_ooxml_container_format(
+        src,
+        job_id=job_id,
+        op="revisions_resolve",
+        executor=executor,
+        source_hashes=source_hashes,
+        source_digests=source_digests,
+    )
+    if magic_err is not None:
+        return magic_err
+    xml_cache, _, zip_err = _validate_and_cache_zip_parts(
+        src,
+        job_id=job_id,
+        op="revisions_resolve",
+        executor=executor,
+        source_hashes=source_hashes,
+    )
+    if zip_err is not None:
+        return zip_err
+
+    inspect_res = _inspect_from_cache(
+        xml_cache=xml_cache,
+        job_id=job_id,
+        executor=executor,
+        source_hashes=source_hashes,
+        source_digests=source_digests,
+    )
     if inspect_res.status == "blocked":
         return inspect_res.model_copy(update={"op": "revisions_resolve"})
 
-    accept_mode = True
-    if strategy == "reject_all":
-        accept_mode = False
-    elif strategy == "accept_all":
-        accept_mode = True
-    else:
-        accept_mode = action != "reject"
-
-    src = Path(docx_path)
+    accept_mode = (
+        False
+        if strategy == "reject_all"
+        else True
+        if strategy == "accept_all"
+        else (action != "reject")
+    )
     target_dir = Path(out_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     author_set = {a.strip() for a in authors if a.strip()}
@@ -586,45 +887,75 @@ def resolve_revisions(
     out_path = target_dir / out_name
 
     total_resolved = 0
+    output_xml_cache: dict[str, bytes] = {}
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=target_dir, suffix=".tmp")
+    os.close(tmp_fd)
+    tmp_out = Path(tmp_name)
     try:
         with (
             zipfile.ZipFile(src, "r") as zin,
-            zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zout,
+            zipfile.ZipFile(tmp_out, "w", zipfile.ZIP_DEFLATED) as zout,
         ):
             for info in zin.infolist():
-                data = zin.read(info.filename)
                 if (
-                    info.filename.startswith("word/")
-                    and info.filename.endswith(".xml")
+                    info.filename in xml_cache
                     and info.filename != "word/comments.xml"
+                    and info.filename != "word/commentsExtended.xml"
                 ):
                     new_data, cnt = _transform_xml_revisions(
-                        data,
+                        xml_cache[info.filename],
                         strategy=strategy,
                         accept_mode=accept_mode,
                         authors=author_set,
                         revision_ids=rev_id_set,
                     )
                     total_resolved += cnt
+                    output_xml_cache[info.filename] = new_data
                     zout.writestr(info, new_data)
                 else:
-                    zout.writestr(info, data)
+                    zout.writestr(info, zin.read(info.filename))
     except ValueError as exc:
-        if out_path.exists():
-            out_path.unlink(missing_ok=True)
+        tmp_out.unlink(missing_ok=True)
         return make_blocked_result(
             job_id=job_id,
             op="revisions_resolve",
             executor=executor,
-            source_hashes=inspect_res.source_hashes,
-            source_digests=inspect_res.source_digests,
+            source_hashes=source_hashes,
+            source_digests=source_digests,
             error_code="REVISION_KIND_UNSUPPORTED"
             if "REVISION_KIND_UNSUPPORTED" in str(exc)
             else "CORE_XML_SYNTAX_ERROR",
             error_message=str(exc),
         )
+    except Exception:
+        tmp_out.unlink(missing_ok=True)
+        raise
 
-    src_sha = inspect_res.source_hashes.get("input_0", compute_file_sha256(src))
+    if strategy in ("accept_all", "reject_all"):
+        remaining = _verify_zero_remaining_revisions(output_xml_cache)
+        if remaining:
+            tmp_out.unlink(missing_ok=True)
+            return make_blocked_result(
+                job_id=job_id,
+                op="revisions_resolve",
+                executor=executor,
+                source_hashes=source_hashes,
+                source_digests=source_digests,
+                findings=[
+                    WordFinding(
+                        severity="blocking",
+                        code="REVISION_RESIDUAL_DETECTED",
+                        layer="structure",
+                        location=str(item.get("location") or ""),
+                        message=f"定稿复检仍残留修订元素：{item.get('kind') or item.get('tag')}",
+                    )
+                    for item in remaining[:20]
+                ],
+                error_code="REVISION_RESIDUAL_DETECTED",
+                error_message=f"定稿复检仍残留 {len(remaining)} 处修订标记，已阻断输出不完整副本",
+            )
+    os.replace(tmp_out, out_path)
+
     out_sha = compute_file_sha256(out_path)
     return WordJobResult(
         job_id=job_id,
@@ -633,8 +964,8 @@ def resolve_revisions(
         completeness="complete",
         executor=executor,  # type: ignore[arg-type]
         executed_layers=["structure"],
-        source_hashes={"input_0": src_sha},
-        source_digests=inspect_res.source_digests,
+        source_hashes=source_hashes,
+        source_digests=source_digests,
         artifacts=[
             WordArtifactMeta(
                 role="revisions_resolved_copy",

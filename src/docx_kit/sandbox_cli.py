@@ -37,6 +37,7 @@ _ENVELOPE_COMMANDS = frozenset({
     "revisions",
     "diff",
     "diagnose",
+    "comments",
 })
 
 
@@ -177,10 +178,37 @@ def build_parser() -> argparse.ArgumentParser:
     diff_parser.add_argument("--out-dir", required=True, help="差异报告输出目录")
     diff_parser.add_argument("--render-pdf", action="store_true", help="启用渲染层对比")
     diff_parser.add_argument(
+        "--ref-kinds",
+        nargs="*",
+        default=None,
+        help="左右输入引用类型（如 cloud_file local_path）",
+    )
+    diff_parser.add_argument(
         "--envelope", action="store_true", help="输出 WordJobResult 信封"
     )
     diff_parser.add_argument("--job-id", default="diff-cli", help="作业 ID")
     diff_parser.add_argument("--executor", default="cloud_sandbox", help="执行环境标记")
+
+    comments_parser = subparsers.add_parser(
+        "comments", help="在隔离副本中批量追加原生 Word 批注"
+    )
+    comments_parser.add_argument(
+        "mode", choices=["append"], help="动作：append"
+    )
+    comments_parser.add_argument("docx", help="待批注的 .docx 路径")
+    comments_parser.add_argument(
+        "--out-dir", required=True, help="已批注副本输出目录"
+    )
+    comments_parser.add_argument(
+        "--comments", required=True, help="批注 JSON 文件路径或 JSON 字符串"
+    )
+    comments_parser.add_argument(
+        "--envelope", action="store_true", help="输出 WordJobResult 信封"
+    )
+    comments_parser.add_argument("--job-id", default="comments-cli", help="作业 ID")
+    comments_parser.add_argument(
+        "--executor", default="cloud_sandbox", help="执行环境标记"
+    )
 
     diag_parser = subparsers.add_parser(
         "diagnose", help="损坏 Word 文档分层取证诊断与有界抢救"
@@ -363,6 +391,30 @@ def _cmd_diff(args: argparse.Namespace) -> int:
         args.right,
         args.out_dir,
         render_pdf=bool(args.render_pdf),
+        job_id=args.job_id,
+        executor=args.executor,
+        input_ref_kinds=args.ref_kinds,
+    )
+    print(result.model_dump_json(), flush=True)
+    return 0 if result.status == "ok" else 2
+
+
+def _cmd_comments(args: argparse.Namespace) -> int:
+    from .docx_comments import append_native_comments
+
+    raw_comments = str(args.comments)
+    comments_path = Path(raw_comments)
+    comments_data = json.loads(
+        comments_path.read_text(encoding="utf-8")
+        if comments_path.is_file()
+        else raw_comments
+    )
+    if not isinstance(comments_data, list):
+        raise ValueError("comments 必须为批注对象数组")
+    result = append_native_comments(
+        args.docx,
+        args.out_dir,
+        comments_data,
         job_id=args.job_id,
         executor=args.executor,
     )
@@ -567,6 +619,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_revisions(args)
         if cmd == "diff":
             return _cmd_diff(args)
+        if cmd == "comments":
+            return _cmd_comments(args)
         if cmd == "diagnose":
             return _cmd_diagnose(args)
         if cmd == "postprocess":

@@ -11,9 +11,11 @@
 from __future__ import annotations
 
 import io
+import os
+import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any, Sequence, Union
+from typing import Any, Literal, Sequence, Union
 
 from .word_ops_types import SourceDigest, WordFinding, WordJobResult
 
@@ -246,9 +248,156 @@ def build_source_digests(
     return hashes, digests
 
 
+WordContainerFormat = Literal[
+    "ooxml", "encrypted_ole2", "ole2_doc", "pseudo_text_doc", "unknown"
+]
+
+
+_ENCRYPTED_PACKAGE_MARKER = (
+    b"E\x00n\x00c\x00r\x00y\x00p\x00t\x00e\x00d\x00P\x00a\x00c\x00k\x00a\x00g\x00e"
+)
+
+
+def _file_contains_encrypted_marker(fh: Any, head_bytes: bytes) -> bool:
+    """有界流式扫描 OLE2 文件中的 EncryptedPackage 标记（常数内存，与字节分支语义一致）。"""
+    if _ENCRYPTED_PACKAGE_MARKER in head_bytes:
+        return True
+    overlap_len = len(_ENCRYPTED_PACKAGE_MARKER) - 1
+    prev_tail = head_bytes[-overlap_len:]
+    scanned = len(head_bytes)
+    while scanned < MAX_WORD_FILE_BYTES:
+        chunk = fh.read(_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        scanned += len(chunk)
+        buf = prev_tail + chunk
+        if _ENCRYPTED_PACKAGE_MARKER in buf:
+            return True
+        prev_tail = buf[-overlap_len:]
+    return False
+
+
+def _zip_has_word_document(source: Union[Path, bytes]) -> bool:
+    """校验 PK 容器内是否包含核心部件 word/document.xml，避免误把 .xlsx/.pptx/.zip 判为 Word。"""
+    target: Any = (
+        io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source
+    )
+    try:
+        with zipfile.ZipFile(target, "r") as zf:
+            return "word/document.xml" in zf.namelist()
+    except (zipfile.BadZipFile, OSError, RuntimeError, EOFError):
+        return False
+
+
+def detect_word_format(source: Union[Path, bytes]) -> WordContainerFormat:
+    """基于文件魔数探测 Word 容器类型，前置识别加密 OLE2、旧版 `.doc` 与伪 Word 文本。"""
+    if isinstance(source, (bytes, bytearray)):
+        head_bytes = bytes(source[:8192])
+        probe_encrypted = _ENCRYPTED_PACKAGE_MARKER in source
+    else:
+        with source.open("rb") as fh:
+            head_bytes = fh.read(8192)
+            probe_encrypted = (
+                _file_contains_encrypted_marker(fh, head_bytes)
+                if head_bytes[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+                else False
+            )
+
+    if head_bytes[:4] == b"PK\x03\x04":
+        return "ooxml" if _zip_has_word_document(source) else "unknown"
+    if head_bytes[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        return "encrypted_ole2" if probe_encrypted else "ole2_doc"
+    head_lower = head_bytes[:4096].lstrip().lower()
+    pseudo_markers = (
+        b"<html",
+        b"<!doctype html",
+        b"<?xml",
+        b"mime-version:",
+        b"<w:worddocument",
+        b"xmlns:w=",
+    )
+    if head_lower.startswith(b"{\\rtf") or any(m in head_lower for m in pseudo_markers):
+        return "pseudo_text_doc"
+    return "unknown"
+
+
+def check_ooxml_container_format(
+    path: Path,
+    *,
+    job_id: str,
+    op: str,
+    executor: str = "cloud_sandbox",
+    source_hashes: dict[str, str] | None = None,
+    source_digests: list[SourceDigest] | None = None,
+) -> WordJobResult | None:
+    """在 ZIP 解压前校验文件魔数，对加密件、旧版 `.doc` 与伪 Word 给出精准阻断码。"""
+    fmt = detect_word_format(path)
+    if fmt == "ooxml":
+        return None
+    mapping = {
+        "encrypted_ole2": (
+            "WORD_FILE_ENCRYPTED",
+            f"检测到已加密的 Word 文档，请先取消密码保护后重试: {path.name}",
+        ),
+        "ole2_doc": (
+            "LEGACY_DOC_UNSUPPORTED",
+            f"旧版二进制 .doc 格式暂不支持直接解析，请先另存为 .docx 后重试: {path.name}",
+        ),
+        "pseudo_text_doc": (
+            "PSEUDO_WORD_FORMAT",
+            f"检测到伪 Word 文档（实为 HTML/XML/RTF/MHT 文本），请先另存为标准 .docx 后重试: {path.name}",
+        ),
+        "unknown": (
+            "ZIP_CORRUPT",
+            f"文件不是有效的 OOXML/ZIP 容器: {path.name}",
+        ),
+    }
+    code, msg = mapping[fmt]
+    return make_blocked_result(
+        job_id=job_id,
+        op=op,
+        executor=executor,
+        source_hashes=source_hashes,
+        source_digests=source_digests,
+        error_code=code,
+        error_message=msg,
+    )
+
+
+def atomic_write_bytes(target: Path, data: bytes) -> None:
+    """在目标同目录写入临时文件后通过 `os.replace` 原子落盘，避免留下半成品文件。"""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=target.parent, suffix=".tmp")
+    try:
+        with os.fdopen(tmp_fd, "wb") as f:
+            f.write(data)
+        os.replace(tmp_name, target)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+        raise
+
+
+def md_inline_safe(text: str) -> str:
+    """转义 Markdown 行内敏感字符，防止 `~` 触发删除线或 `<tag>` 被吞。"""
+    return (
+        (text or "")
+        .replace("\n", " ")
+        .replace("~", "\\~")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .strip()
+    )
+
+
 __all__ = [
+    "WordContainerFormat",
+    "atomic_write_bytes",
     "build_source_digests",
+    "check_ooxml_container_format",
+    "detect_word_format",
     "make_blocked_result",
+    "md_inline_safe",
     "parse_xml_safe",
     "read_zip_member_bounded",
     "validate_input_file",
