@@ -111,6 +111,31 @@ def read_zip_member_bounded(
     return b"".join(chunks)
 
 
+def _consume_zip_member_bounded(
+    zf: zipfile.ZipFile,
+    info: zipfile.ZipInfo,
+    *,
+    max_bytes: int,
+) -> int:
+    """流式分块限长消耗 ZIP 成员并仅累计字节数，避免校验阶段分配整包解压内存。"""
+    total = 0
+    with zf.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(_READ_CHUNK_BYTES)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(
+                    f"ZIP_PART_SIZE_LIMIT: {info.filename} 实际解压体积超出 {max_bytes} 字节上限"
+                )
+            if info.compress_size > 0 and total / info.compress_size > 100:
+                raise ValueError(
+                    f"ZIP_BOMB_SUSPECTED: 检测到异常高压缩比条目: {info.filename}"
+                )
+    return total
+
+
 def validate_zip_safety(
     source: Union[Path, bytes],
     *,
@@ -119,7 +144,7 @@ def validate_zip_safety(
     executor: str = "cloud_sandbox",
     source_hashes: dict[str, str] | None = None,
 ) -> WordJobResult | None:
-    """验证 ZIP 结构与真实解压总量（防 ZIP 炸弹与伪造头信息）。"""
+    """验证 ZIP 结构与真实解压总量（防 ZIP 炸弹与伪造头信息，流式零缓冲计数）。"""
     target: Any = (
         io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source
     )
@@ -164,18 +189,24 @@ def validate_zip_safety(
                         error_message="压缩包实际解压总量超过 300 MiB 安全上限",
                     )
                 try:
-                    data = read_zip_member_bounded(zf, info, max_bytes=cap)
+                    total_actual += _consume_zip_member_bounded(zf, info, max_bytes=cap)
                 except ValueError as exc:
-                    code = "XML_PART_TOO_LARGE" if is_xml else "ZIP_UNCOMPRESSED_LIMIT"
+                    msg = str(exc)
+                    if msg.startswith("ZIP_BOMB_SUSPECTED:"):
+                        code = "ZIP_BOMB_SUSPECTED"
+                        msg = msg.removeprefix("ZIP_BOMB_SUSPECTED:").strip()
+                    else:
+                        code = (
+                            "XML_PART_TOO_LARGE" if is_xml else "ZIP_UNCOMPRESSED_LIMIT"
+                        )
                     return make_blocked_result(
                         job_id=job_id,
                         op=op,
                         executor=executor,
                         source_hashes=source_hashes,
                         error_code=code,
-                        error_message=str(exc),
+                        error_message=msg,
                     )
-                total_actual += len(data)
     except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as exc:
         return make_blocked_result(
             job_id=job_id,
@@ -209,9 +240,9 @@ def build_source_digests(
     """构建 source_hashes 与 source_digests 双字段。"""
     hashes = {f"input_{idx}": sha for idx, sha in enumerate(shas)}
     digests = [
-        SourceDigest(input_index=idx, ref_kind=ref_kind, sha256=sha)
+        SourceDigest(input_index=idx, ref_kind=ref_kind, sha256=sha)  # type: ignore[arg-type]
         for idx, sha in enumerate(shas)
-    ]  # type: ignore[arg-type]
+    ]
     return hashes, digests
 
 

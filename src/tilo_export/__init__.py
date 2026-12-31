@@ -38,6 +38,21 @@ class _AliasLoader(importlib.abc.Loader):
         # 恢复真实模块 __spec__，避免 Python 3.12+ 延迟相对导入触发 __package__ != __spec__.parent 警告
         module.__spec__ = self._target_spec
 
+    def get_code(self, fullname: str) -> Any:
+        loader = self._target_spec.loader
+        if loader is not None and hasattr(loader, "get_code"):
+            return loader.get_code(self._target_name)
+        return None
+
+    def get_source(self, fullname: str) -> str | None:
+        loader = self._target_spec.loader
+        if loader is not None and hasattr(loader, "get_source"):
+            return loader.get_source(self._target_name)
+        return None
+
+    def is_package(self, fullname: str) -> bool:
+        return self._target_spec.submodule_search_locations is not None
+
 
 class _DocxKitAliasFinder(importlib.abc.MetaPathFinder):
     _PREFIX = "tilo_export."

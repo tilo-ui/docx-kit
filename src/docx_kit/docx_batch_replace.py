@@ -18,6 +18,7 @@ import shutil
 import tempfile
 import unicodedata
 import zipfile
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -121,7 +122,9 @@ def _detect_risk_objects(docx_path: Path) -> dict[str, list[str]]:
                     ):
                         hits.setdefault("footnotes_endnotes", []).append(n)
         if "word/comments.xml" in names:
-            hits.setdefault("comments", []).append("word/comments.xml")
+            body = zf.read("word/comments.xml").decode("utf-8", errors="ignore")
+            if re.search(r"<w:comment(?:[\s>])", body):
+                hits.setdefault("comments", []).append("word/comments.xml")
 
         xml_targets = [
             n
@@ -135,8 +138,8 @@ def _detect_risk_objects(docx_path: Path) -> dict[str, list[str]]:
             text = zf.read(n).decode("utf-8", errors="ignore")
             is_header_footer = bool(re.match(r"^word/(?:header|footer)\d*\.xml$", n))
             for kind, tags in _RISK_TAG_CHECKS:
-                # 页眉/页脚内的 PAGE/NUMPAGES 原生页码域是正式文书强制门禁，已由 headers_footers 单独保护，
-                # 避免仅因存在页码域就额外触发 fields Fail-Closed 阻断正文替换（#6）。
+                # 页眉/页脚不参与正文替换且已由 headers_footers 整体保护，此处跳过页眉页脚内 fields 探测，
+                # 避免仅因正式文书含页码域等页眉页脚域就额外触发 fields Fail-Closed 阻断（#6）。
                 if kind == "fields" and is_header_footer:
                     continue
                 for tag in tags:
@@ -148,18 +151,50 @@ def _detect_risk_objects(docx_path: Path) -> dict[str, list[str]]:
     return hits
 
 
+def _iter_container_paragraphs_in_order(
+    container_elem: Any,
+    prefix: str,
+    items: list[tuple[str, Any]],
+    seen_tc: set[Any],
+) -> None:
+    """按文档物理顺序遍历段落与表格（合并单元格按 `_tc` 去重，支持任意层级嵌套表格）。"""
+    p_idx = 0
+    t_idx = 0
+    for child in container_elem:
+        if not isinstance(child.tag, str):
+            continue
+        lname = _local_tag(child.tag)
+        if lname == "p":
+            loc = f"{prefix}.p[{p_idx}]" if prefix else f"p[{p_idx}]"
+            items.append((loc, child))
+            p_idx += 1
+        elif lname == "tbl":
+            tbl_prefix = f"{prefix}.table[{t_idx}]" if prefix else f"table[{t_idx}]"
+            t_idx += 1
+            r_idx = 0
+            for tr in child:
+                if not isinstance(tr.tag, str) or _local_tag(tr.tag) != "tr":
+                    continue
+                c_idx = 0
+                for tc in tr:
+                    if not isinstance(tc.tag, str) or _local_tag(tc.tag) != "tc":
+                        continue
+                    if tc in seen_tc:
+                        c_idx += 1
+                        continue
+                    seen_tc.add(tc)
+                    cell_prefix = f"{tbl_prefix}.r[{r_idx}].c[{c_idx}]"
+                    _iter_container_paragraphs_in_order(tc, cell_prefix, items, seen_tc)
+                    c_idx += 1
+                r_idx += 1
+
+
 def _iter_all_paragraphs(doc: Any) -> list[tuple[str, Any]]:
     items: list[tuple[str, Any]] = []
-    for idx, p in enumerate(doc.paragraphs):
-        items.append((f"p[{idx}]", p))
-    for t_idx, table in enumerate(doc.tables):
-        for r_idx, row in enumerate(table.rows):
-            for c_idx, cell in enumerate(row.cells):
-                for p_idx, p in enumerate(cell.paragraphs):
-                    items.append((
-                        f"table[{t_idx}].r[{r_idx}].c[{c_idx}].p[{p_idx}]",
-                        p,
-                    ))
+    body = doc.element.body
+    if body is None:
+        return items
+    _iter_container_paragraphs_in_order(body, "", items, set())
     return items
 
 
@@ -275,17 +310,32 @@ def _set_run_text_preserving_children(run_elem: Any, new_text: str) -> None:
         run_elem.remove(extra)
 
 
-def _iter_run_segments(paragraph: Any, skip_kinds: set[str]) -> list[list[Any]]:
+@dataclass
+class _SkipTraversalState:
+    """跨段落共享的复杂域嵌套深度与活动批注状态（按文档物理顺序推进）。"""
+
+    field_depth: int = 0
+    active_comment_ids: set[str] = field(default_factory=set)
+    anon_comment_depth: int = 0
+
+    @property
+    def in_comment(self) -> bool:
+        return bool(self.active_comment_ids) or self.anon_comment_depth > 0
+
+
+def _iter_run_segments(
+    p_elem: Any,
+    skip_kinds: set[str],
+    state: _SkipTraversalState | None = None,
+) -> list[list[Any]]:
     """按非跳过对象切分 `w:p` 内连续 `w:r` XML 元素片段，防止匹配跨越被跳过对象。
 
-    直接持有 lxml 元素引用并按文档顺序遍历，避免 `p_elem.iter()` 与 `paragraph.runs`
-    两次生成代理导致 `id()` 不一致，dry-run 与 apply 共用同一份分段结果。
+    接受调用方传入的文档级 `_SkipTraversalState` 以正确保护跨段落批注与复杂域（如 TOC），
+    并直接持有 lxml 元素引用，dry-run 与 apply 共用同一份分段结果。
     """
+    st = state if state is not None else _SkipTraversalState()
     segments: list[list[Any]] = []
     cur: list[Any] = []
-    p_elem = paragraph._element
-    active_field_depth = 0
-    active_comment_depth = 0
 
     def _flush() -> None:
         nonlocal cur
@@ -304,15 +354,31 @@ def _iter_run_segments(paragraph: Any, skip_kinds: set[str]) -> list[list[Any]]:
                 or ""
             )
             if fld_type == "begin":
-                active_field_depth += 1
-            elif fld_type == "end" and active_field_depth > 0:
-                active_field_depth -= 1
+                if "fields" in skip_kinds:
+                    _flush()
+                st.field_depth += 1
+            elif fld_type == "end" and st.field_depth > 0:
+                if "fields" in skip_kinds:
+                    _flush()
+                st.field_depth -= 1
             continue
         if lname == "commentRangeStart":
-            active_comment_depth += 1
+            if "comments" in skip_kinds:
+                _flush()
+            cid = node.attrib.get(f"{_W}id") or node.attrib.get("id") or ""
+            if cid:
+                st.active_comment_ids.add(cid)
+            else:
+                st.anon_comment_depth += 1
             continue
-        if lname == "commentRangeEnd" and active_comment_depth > 0:
-            active_comment_depth -= 1
+        if lname == "commentRangeEnd":
+            if "comments" in skip_kinds:
+                _flush()
+            cid = node.attrib.get(f"{_W}id") or node.attrib.get("id") or ""
+            if cid and cid in st.active_comment_ids:
+                st.active_comment_ids.discard(cid)
+            elif st.anon_comment_depth > 0:
+                st.anon_comment_depth -= 1
             continue
         if lname != "r":
             continue
@@ -320,10 +386,10 @@ def _iter_run_segments(paragraph: Any, skip_kinds: set[str]) -> list[list[Any]]:
         child_tags = {_local_tag(c.tag) for c in node if isinstance(c.tag, str)}
         skip = False
         if "fields" in skip_kinds and (
-            active_field_depth > 0 or child_tags & {"fldChar", "instrText"}
+            st.field_depth > 0 or child_tags & {"fldChar", "instrText"}
         ):
             skip = True
-        elif "comments" in skip_kinds and active_comment_depth > 0:
+        elif "comments" in skip_kinds and st.in_comment:
             skip = True
         else:
             anc = node.getparent()
@@ -388,15 +454,8 @@ def _process_segment_rules(
                 for idx, (rs, re_end) in enumerate(boundaries)
                 if not (re_end <= s or rs >= e)
             ]
-            if len(touched) > 1 and (
-                any(_run_has_non_text_object(runs[i]) for i in touched[1:-1])
-                or (
-                    _run_has_non_text_object(runs[touched[0]]) and not texts[touched[0]]
-                )
-                or (
-                    _run_has_non_text_object(runs[touched[-1]])
-                    and not texts[touched[-1]]
-                )
+            if len(touched) > 1 and any(
+                _run_has_non_text_object(runs[i]) for i in touched[1:-1]
             ):
                 return [], True
 
@@ -501,6 +560,15 @@ def run_batch_replace(
         for r in rules
     ]
     skip_set = {str(k).strip().lower() for k in skip_object_kinds if str(k).strip()}
+    invalid_skips = sorted(skip_set - set(ALL_RISK_OBJECT_KINDS))
+    if invalid_skips:
+        return make_blocked_result(
+            job_id=job_id,
+            op=op,
+            executor=executor,
+            error_code="INVALID_SKIP_OBJECT_KIND",
+            error_message=f"存在不支持的高风险对象跳过类型：{', '.join(invalid_skips)}",
+        )
 
     source_shas, err_result = _validate_rules_and_sources(
         paths, rule_objs, job_id, op, executor=executor
@@ -518,16 +586,14 @@ def run_batch_replace(
     source_hashes, source_digests = build_source_digests(source_shas)
 
     if apply and (not plan_token or plan_token.strip().lower() != expected_token):
-        return WordJobResult(
+        return make_blocked_result(
             job_id=job_id,
             op=op,
-            status="blocked",
-            executor=executor,  # type: ignore[arg-type]
+            executor=executor,
             source_hashes=source_hashes,
             source_digests=source_digests,
             error_code="PLAN_TOKEN_MISMATCH",
             error_message="替换确认令牌与当前规则、源文档指纹或跳过配置不一致，请重新预演盘点。",
-            tool_version=__version__,
         )
 
     findings: list[WordFinding] = []
@@ -541,13 +607,14 @@ def run_batch_replace(
     stage_dir: Path | None = None
     if apply:
         if out_dir is None:
-            return WordJobResult(
+            return make_blocked_result(
                 job_id=job_id,
                 op=op,
-                status="blocked",
+                executor=executor,
+                source_hashes=source_hashes,
+                source_digests=source_digests,
                 error_code="OUT_DIR_REQUIRED",
                 error_message="确认替换必须指定隔离输出目录 out_dir，禁止覆写原件",
-                tool_version=__version__,
             )
         target_dir = Path(out_dir)
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -586,21 +653,17 @@ def run_batch_replace(
                     )
 
         if blocked_risk:
-            return WordJobResult(
+            return make_blocked_result(
                 job_id=job_id,
                 op=op,
-                status="blocked",
-                completeness="complete",
-                executor=executor,  # type: ignore[arg-type]
-                executed_layers=["structure"],
+                executor=executor,
                 source_hashes=source_hashes,
                 source_digests=source_digests,
                 findings=findings,
                 summary={"total_hits": 0, "files": [], "blocked_by_risk_object": True},
-                plan_token=expected_token if not apply else None,
+                plan_token=None,
                 error_code="HIGH_RISK_OBJECT_DETECTED",
                 error_message="文档包含受保护的高风险元素，已按 Fail-Closed 策略停止替换且未生成副本。",
-                tool_version=__version__,
             )
 
         for idx, path in enumerate(paths):
@@ -608,9 +671,10 @@ def run_batch_replace(
             paras = _iter_all_paragraphs(doc)
             file_hits = 0
             sample_matches: list[dict[str, Any]] = []
+            traversal_state = _SkipTraversalState()
 
-            for loc, para in paras:
-                for seg in _iter_run_segments(para, skip_set):
+            for loc, p_elem in paras:
+                for seg in _iter_run_segments(p_elem, skip_set, traversal_state):
                     recs, hit_non_text = _process_segment_rules(
                         seg, rule_objs, apply=apply
                     )
@@ -638,17 +702,15 @@ def run_batch_replace(
                         continue
                     file_hits += len(recs)
                     if file_hits > MAX_HITS_PER_FILE:
-                        return WordJobResult(
+                        return make_blocked_result(
                             job_id=job_id,
                             op=op,
-                            status="blocked",
-                            executor=executor,  # type: ignore[arg-type]
+                            executor=executor,
                             source_hashes=source_hashes,
                             source_digests=source_digests,
                             findings=findings,
                             error_code="REPLACE_HIT_LIMIT",
                             error_message=f"单文件命中数超过 {MAX_HITS_PER_FILE} 上限: {path.name}",
-                            tool_version=__version__,
                         )
                     for rec in recs:
                         if len(sample_matches) < 100:
@@ -668,21 +730,32 @@ def run_batch_replace(
                 "sha256": source_shas[idx],
                 "hit_count": file_hits,
                 "matches": sample_matches,
+                "matches_truncated": file_hits > len(sample_matches),
             })
 
         if apply and staged_outputs:
             assert target_dir is not None
-            for stage_path, out_name in staged_outputs:
-                final_path = target_dir / out_name
-                shutil.move(str(stage_path), str(final_path))
-                artifacts.append(
-                    WordArtifactMeta(
-                        role="replaced_copy",
-                        filename=out_name,
-                        sha256=compute_file_sha256(final_path),
-                        byte_size=final_path.stat().st_size,
+            moved_paths: list[Path] = []
+            try:
+                for stage_path, out_name in staged_outputs:
+                    final_path = target_dir / out_name
+                    shutil.move(str(stage_path), str(final_path))
+                    moved_paths.append(final_path)
+                    artifacts.append(
+                        WordArtifactMeta(
+                            role="replaced_copy",
+                            filename=out_name,
+                            sha256=compute_file_sha256(final_path),
+                            byte_size=final_path.stat().st_size,
+                        )
                     )
-                )
+            except Exception:
+                for mp in moved_paths:
+                    try:
+                        mp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
     finally:
         if stage_dir is not None:
             shutil.rmtree(stage_dir, ignore_errors=True)

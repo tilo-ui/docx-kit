@@ -377,3 +377,180 @@ def test_match_never_spans_skipped_hyperlink(tmp_path: Path) -> None:
     dry = run_batch_replace([src], rules, apply=False, skip_object_kinds=["hyperlinks"])
     assert dry.status == "ok"
     assert dry.summary["total_hits"] == 0
+
+
+def test_merged_cell_dedup_and_nested_table_replaced(tmp_path: Path) -> None:
+    """合并单元格按 _tc 去重只命中/替换一次（顺序规则不膨胀），且嵌套表格内文本可被命中替换。"""
+    src = tmp_path / "table_cases.docx"
+    d = Document()
+    tbl = d.add_table(rows=2, cols=2)
+    merged = tbl.cell(0, 0).merge(tbl.cell(0, 1))
+    merged.text = "A"
+    nested = tbl.cell(1, 0).add_table(rows=1, cols=1)
+    nested.cell(0, 0).text = "NESTED_OLD"
+    d.save(str(src))
+
+    rules = [
+        {"rule_id": "r1", "find": "A", "replace": "AA"},
+        {"rule_id": "r2", "find": "NESTED_OLD", "replace": "NESTED_NEW"},
+    ]
+    dry = run_batch_replace([src], rules, apply=False)
+    assert dry.status == "ok"
+    assert dry.summary["total_hits"] == 2
+
+    app = run_batch_replace(
+        [src], rules, apply=True, plan_token=dry.plan_token, out_dir=tmp_path / "out"
+    )
+    assert app.status == "ok"
+    out_doc = Document(str(tmp_path / "out" / app.artifacts[0].filename))
+    assert out_doc.tables[0].cell(0, 0).text == "AA"
+    assert out_doc.tables[0].cell(1, 0).tables[0].cell(0, 0).text == "NESTED_NEW"
+
+
+def test_cross_paragraph_comment_and_field_protected_when_skipped(
+    tmp_path: Path,
+) -> None:
+    """skip_object_kinds 跳过批注或复杂域时，跨段落批注/域的中间段落保持原样不被替换。"""
+    src_comment = tmp_path / "cross_para_comment.docx"
+    _write_body_xml(
+        src_comment,
+        '<w:p><w:commentRangeStart w:id="7"/><w:r><w:t>TARGET</w:t></w:r></w:p>'
+        "<w:p><w:r><w:t>TARGET</w:t></w:r></w:p>"
+        '<w:p><w:commentRangeEnd w:id="7"/><w:r><w:t>TARGET</w:t></w:r></w:p>',
+    )
+    rules = [{"rule_id": "r1", "find": "TARGET", "replace": "CHANGED"}]
+    dry_c = run_batch_replace(
+        [src_comment], rules, apply=False, skip_object_kinds=["comments"]
+    )
+    assert dry_c.status == "ok" and dry_c.summary["total_hits"] == 1
+    app_c = run_batch_replace(
+        [src_comment],
+        rules,
+        apply=True,
+        plan_token=dry_c.plan_token,
+        skip_object_kinds=["comments"],
+        out_dir=tmp_path / "out_c",
+    )
+    assert app_c.status == "ok"
+    doc_c = Document(str(tmp_path / "out_c" / app_c.artifacts[0].filename))
+    assert [p.text for p in doc_c.paragraphs] == ["TARGET", "TARGET", "CHANGED"]
+
+    src_field = tmp_path / "cross_para_field.docx"
+    _write_body_xml(
+        src_field,
+        '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC </w:instrText></w:r></w:p>'
+        "<w:p><w:r><w:t>TARGET</w:t></w:r></w:p>"
+        '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>TARGET</w:t></w:r></w:p>',
+    )
+    dry_f = run_batch_replace(
+        [src_field], rules, apply=False, skip_object_kinds=["fields"]
+    )
+    assert dry_f.status == "ok" and dry_f.summary["total_hits"] == 1
+    app_f = run_batch_replace(
+        [src_field],
+        rules,
+        apply=True,
+        plan_token=dry_f.plan_token,
+        skip_object_kinds=["fields"],
+        out_dir=tmp_path / "out_f",
+    )
+    assert app_f.status == "ok"
+    doc_f = Document(str(tmp_path / "out_f" / app_f.artifacts[0].filename))
+    assert [p.text for p in doc_f.paragraphs] == ["", "TARGET", "CHANGED"]
+
+
+def test_blocked_dry_run_omits_plan_token_and_invalid_skip_kind(
+    tmp_path: Path,
+) -> None:
+    """高风险阻断态不返回 plan_token；非法 skip_object_kinds 立即阻断。"""
+    src = tmp_path / "risk_tok.docx"
+    _make_docx_with_comment(src)
+    rules = [{"rule_id": "r1", "find": "张三", "replace": "王五"}]
+
+    blocked = run_batch_replace([src], rules, apply=False)
+    assert blocked.status == "blocked"
+    assert blocked.plan_token is None
+
+    invalid = run_batch_replace(
+        [src], rules, apply=False, skip_object_kinds=["comment"]
+    )
+    assert invalid.status == "blocked"
+    assert invalid.error_code == "INVALID_SKIP_OBJECT_KIND"
+
+
+def test_empty_comments_xml_not_blocked_and_matches_truncated_flag(
+    tmp_path: Path,
+) -> None:
+    """空 comments.xml 不误报阻断；单文件超过 100 处命中显式标记 matches_truncated=True。"""
+    src = tmp_path / "empty_comments.docx"
+    d = Document()
+    for i in range(105):
+        d.add_paragraph(f"第{i}段 HIT")
+    d.save(str(src))
+    tmp = src.with_suffix(".tmp")
+    with (
+        zipfile.ZipFile(src, "r") as zin,
+        zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zout,
+    ):
+        for info in zin.infolist():
+            zout.writestr(info, zin.read(info.filename))
+        zout.writestr(
+            "word/comments.xml",
+            f'<?xml version="1.0" encoding="UTF-8"?><w:comments {nsdecls("w")}/>',
+        )
+    tmp.replace(src)
+
+    rules = [{"rule_id": "r1", "find": "HIT", "replace": "DONE"}]
+    dry = run_batch_replace([src], rules, apply=False)
+    assert dry.status == "ok"
+    assert dry.summary["total_hits"] == 105
+    f_report = dry.summary["files"][0]
+    assert len(f_report["matches"]) == 100
+    assert f_report["matches_truncated"] is True
+
+
+def test_out_dir_required_keeps_metadata_and_zip_bomb_streaming(
+    tmp_path: Path,
+) -> None:
+    """OUT_DIR_REQUIRED 保留 executor/source_hashes；伪造 file_size 的高压缩比 ZIP 被流式拦截。"""
+    src = tmp_path / "ok.docx"
+    _make_cross_run_docx(src)
+    rules = [{"rule_id": "r1", "find": "张三", "replace": "王五"}]
+    dry = run_batch_replace([src], rules, apply=False, executor="local_client")
+    assert dry.status == "ok" and dry.plan_token
+    missing_out = run_batch_replace(
+        [src],
+        rules,
+        apply=True,
+        plan_token=dry.plan_token,
+        executor="local_client",
+    )
+    assert missing_out.status == "blocked"
+    assert missing_out.error_code == "OUT_DIR_REQUIRED"
+    assert missing_out.executor == "local_client"
+    assert "input_0" in missing_out.source_hashes
+
+    # 流式 ZIP 安全防线：高压缩比 ZIP 被拦截；伪造 header file_size=0 亦被安全阻断且不发生 OOM
+    from docx_kit._word_ops_common import validate_zip_safety
+
+    bomb_buf = tmp_path / "bomb.docx"
+    with zipfile.ZipFile(bomb_buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", "A" * (512 * 1024))
+    raw_bytes = bomb_buf.read_bytes()
+    res_bomb = validate_zip_safety(raw_bytes, job_id="j1", op="replace_dry_run")
+    assert res_bomb is not None and res_bomb.error_code == "ZIP_BOMB_SUSPECTED"
+
+    from unittest.mock import patch
+
+    real_infolist = zipfile.ZipFile.infolist
+
+    def _spoof_infolist(self: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+        infos = real_infolist(self)
+        for info in infos:
+            info.file_size = 0
+        return infos
+
+    with patch.object(zipfile.ZipFile, "infolist", _spoof_infolist):
+        res_spoof = validate_zip_safety(raw_bytes, job_id="j2", op="replace_dry_run")
+    assert res_spoof is not None and res_spoof.status == "blocked"
+    assert res_spoof.error_code in {"ZIP_BOMB_SUSPECTED", "ZIP_CORRUPT"}

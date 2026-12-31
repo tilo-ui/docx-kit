@@ -22,6 +22,16 @@ WordCompleteness = Literal["complete", "partial_applied", "partial_rescued"]
 RevisionResolveStrategy = Literal[
     "accept_all", "reject_all", "by_author", "by_revision_id"
 ]
+RiskObjectKind = Literal[
+    "revisions",
+    "comments",
+    "fields",
+    "sdt",
+    "headers_footers",
+    "footnotes_endnotes",
+    "hyperlinks",
+    "textboxes_math",
+]
 
 
 class _StrictWordModel(BaseModel):
@@ -119,6 +129,7 @@ __all__ = [
     "FindingSeverity",
     "ReplaceRule",
     "RevisionResolveStrategy",
+    "RiskObjectKind",
     "SourceDigest",
     "WordArtifactMeta",
     "WordCompleteness",
