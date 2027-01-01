@@ -51,6 +51,7 @@ export interface DemoData {
   version: string;
   built_at: string;
   readme_md: string;
+  readme_en_md: string;
   sample_complaint_md: string;
   sample_contract_html: string;
   complaint_html: string;

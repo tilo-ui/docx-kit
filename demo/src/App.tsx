@@ -97,6 +97,14 @@ export function App() {
           <div className="topbar-actions">
             <a
               className="btn"
+              href="https://tilo.work"
+              target="_blank"
+              rel="noreferrer"
+            >
+              tilo.work
+            </a>
+            <a
+              className="btn"
               href="https://github.com/tilo-ui/docx-kit"
               target="_blank"
               rel="noreferrer"
@@ -249,7 +257,11 @@ export function App() {
               <span className="badge">{t.readmeSourceBadge}</span>
             </div>
             {t.readmeEnNote ? <p className="section-caption">{t.readmeEnNote}</p> : null}
-            <MarkdownView title="README.md" content={data.readme_md} {...mdViewLabels} />
+            <MarkdownView
+              title={locale === 'en' ? 'README.en.md' : 'README.md'}
+              content={locale === 'en' && data.readme_en_md ? data.readme_en_md : data.readme_md}
+              {...mdViewLabels}
+            />
           </section>
         )}
 
@@ -639,7 +651,10 @@ export function App() {
             >
               github.com/tilo-ui/docx-kit
             </a>{' '}
-            · MIT License © 2026 Tilo Work
+            · MIT License © 2026{' '}
+            <a href="https://tilo.work" target="_blank" rel="noreferrer">
+              Tilo Work
+            </a>
           </div>
           <div>
             {t.footerMdBy} <code>@tilo-ui/content-kit</code> · {t.footerGeneratedBy}{' '}

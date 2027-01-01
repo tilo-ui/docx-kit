@@ -447,6 +447,8 @@ def _build_artifacts() -> dict[str, Any]:
 
     readme_path = SDK_ROOT / "README.md"
     readme_md = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else ""
+    readme_en_path = SDK_ROOT / "README.en.md"
+    readme_en_md = readme_en_path.read_text(encoding="utf-8") if readme_en_path.is_file() else ""
 
     downloads = [
         {
@@ -495,6 +497,7 @@ def _build_artifacts() -> dict[str, Any]:
         "version": __version__,
         "built_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "readme_md": readme_md,
+        "readme_en_md": readme_en_md,
         "sample_complaint_md": SAMPLE_COMPLAINT_MD.strip(),
         "sample_contract_html": SAMPLE_CONTRACT_HTML.strip(),
         "complaint_html": complaint_html,

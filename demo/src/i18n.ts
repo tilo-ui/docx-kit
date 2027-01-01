@@ -396,9 +396,9 @@ export const UI_TEXT: Record<Locale, UiText> = {
     downloadsHeading: 'Real Generated Samples (built live by the SDK)',
     builtAtPrefix: 'Built at: ',
     downloadBtn: 'Download',
-    readmeHeading: 'README.md',
-    readmeSourceBadge: 'Source: README.md',
-    readmeEnNote: 'Note: README.md is rendered verbatim from the repository source (Chinese).',
+    readmeHeading: 'README.en.md',
+    readmeSourceBadge: 'Source: README.en.md',
+    readmeEnNote: '',
     genresHeading: '10 Legal Document Presets (read from genre_profiles.py)',
     genreCols: {
       key: 'Enum Key',
