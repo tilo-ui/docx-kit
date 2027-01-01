@@ -1,6 +1,20 @@
+<div align="center">
+
 # tilo-docx-kit
 
-Python Word / DOCX 生成、排版与质检工具包（[github.com/tilo-ui/docx-kit](https://github.com/tilo-ui/docx-kit)）。
+**简体中文** | [English](README.en.md)
+
+[![PyPI](https://img.shields.io/pypi/v/tilo-docx-kit.svg)](https://pypi.org/project/tilo-docx-kit/)
+[![Python](https://img.shields.io/pypi/pyversions/tilo-docx-kit.svg)](https://pypi.org/project/tilo-docx-kit/)
+[![CI](https://github.com/tilo-ui/docx-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/tilo-ui/docx-kit/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-f5b92f.svg)](LICENSE)
+[![Demo](https://img.shields.io/badge/Demo-GitHub%20Pages-1f2937.svg)](https://tilo-ui.github.io/docx-kit/)
+
+Python Word / DOCX 生成、排版与质检工具包
+
+[官网](https://tilo.work) · [GitHub](https://github.com/tilo-ui/docx-kit) · [PyPI](https://pypi.org/project/tilo-docx-kit/) · [在线 Demo](https://tilo-ui.github.io/docx-kit/) · [更新日志](CHANGELOG.md)
+
+</div>
 
 与 [`@tilo-ui/content-kit`](https://github.com/tilo-ui/content-kit) 同系开源：一个面向前端内容渲染与编辑，一个面向 Python Word 文档生成、模板体检与批改对比。
 
@@ -58,6 +72,8 @@ docx-kit render input.md --out output.docx --genre complaint \
 
 ## 交互式 Demo 与介绍页
 
+在线访问：[tilo-ui.github.io/docx-kit](https://tilo-ui.github.io/docx-kit/)（支持中英文切换、真实 `.docx` 样本下载与往返预览）。
+
 [`demo/`](demo/) 提供基于 Vite + React + [`@tilo-ui/content-kit`](https://github.com/tilo-ui/content-kit) 的交互式介绍页（使用 `MarkdownContent` 渲染 `README.md`、`diff_report.md` 与样例 Markdown，并提供真实 `.docx` 下载与往返预览）：
 
 ```bash
@@ -65,6 +81,10 @@ python3 demo/build_demo.py
 cd demo && pnpm install && pnpm dev
 ```
 
-## 许可证
+---
 
-[MIT](LICENSE) © 2026 Tilo Work
+<div align="center">
+
+[MIT](LICENSE) © 2026 [Tilo Work](https://tilo.work)
+
+</div>
